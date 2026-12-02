@@ -85,6 +85,13 @@ export const DEFAULT_REQUESTED_SCOPES: readonly VaultScope[] = ["github.read", "
 export const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const CODE_TTL_MS = 60 * 1000;
+/**
+ * A rotated refresh token presented again within this window is treated as a concurrent
+ * refresh by the same client (several sessions sharing one connection), not as theft: the
+ * caller gets a fresh pair in the same family and nothing is revoked. Outside the window a
+ * second presentation is reuse and still revokes the whole family (OAuth 2.1 section 4.3.1).
+ */
+export const REFRESH_REUSE_GRACE_MS = 30 * 1000;
 export const PENDING_TTL_MS = 10 * 60 * 1000;
 /** Never-approved registrations older than this are pruned to keep the client cap from filling with junk. */
 export const STALE_CLIENT_MS = 24 * 60 * 60 * 1000;
@@ -1279,11 +1286,16 @@ async function refreshTokenGrant(
   const rec = await store.getToken(hash);
   if (!rec || rec.kind !== "refresh") return invalidGrant(key, "invalid refresh token");
   if (rec.client_id !== client.client_id) return invalidGrant(key, "refresh token was not issued to this client");
+  let concurrent = false;
   if (rec.used_at !== null) {
-    // Rotation reuse: someone is replaying an already-rotated token. Kill the family.
-    const revoked = await store.revokeFamily(rec.family_id, now);
-    log.warn("oauth_refresh_reuse_detected", { client_id: rec.client_id, family_id: rec.family_id, tokens_revoked: revoked });
-    return invalidGrant(key, "refresh token was already used");
+    if (rec.revoked_at !== null || now - rec.used_at > REFRESH_REUSE_GRACE_MS) {
+      // Rotation reuse: someone is replaying an already-rotated token. Kill the family.
+      const revoked = await store.revokeFamily(rec.family_id, now);
+      log.warn("oauth_refresh_reuse_detected", { client_id: rec.client_id, family_id: rec.family_id, tokens_revoked: revoked });
+      return invalidGrant(key, "refresh token was already used");
+    }
+    // Rotated moments ago: a concurrent refresh by the same client. See REFRESH_REUSE_GRACE_MS.
+    concurrent = true;
   }
   if (rec.revoked_at !== null) return invalidGrant(key, "refresh token was revoked");
   if (rec.expires_at <= now) return invalidGrant(key, "refresh token expired");
@@ -1295,12 +1307,18 @@ async function refreshTokenGrant(
   const accessScopes = intersectScopes(parsed.length ? parsed : rec.scopes, client.granted_scopes);
   if (accessScopes.length === 0) return oauthError("invalid_scope", "no granted scopes remain for this client");
 
-  if (!(await store.markRefreshUsed(hash, now))) {
-    // Lost a race with a concurrent presentation of the same token — treat as reuse.
-    const revoked = await store.revokeFamily(rec.family_id, now);
-    log.warn("oauth_refresh_reuse_detected", { client_id: rec.client_id, family_id: rec.family_id, tokens_revoked: revoked });
-    return invalidGrant(key, "refresh token was already used");
+  if (!concurrent && !(await store.markRefreshUsed(hash, now))) {
+    // Lost a race with a concurrent presentation of the same token. If the winner rotated it
+    // just now, this is the same client refreshing twice; anything else is reuse.
+    const again = await store.getToken(hash);
+    if (!again || again.used_at === null || again.revoked_at !== null || now - again.used_at > REFRESH_REUSE_GRACE_MS) {
+      const revoked = await store.revokeFamily(rec.family_id, now);
+      log.warn("oauth_refresh_reuse_detected", { client_id: rec.client_id, family_id: rec.family_id, tokens_revoked: revoked });
+      return invalidGrant(key, "refresh token was already used");
+    }
+    concurrent = true;
   }
+  if (concurrent) log.info("oauth_refresh_concurrent_grace", { client_id: rec.client_id, family_id: rec.family_id });
   await clearFailures(key);
   return issueTokens(store, now, {
     client_id: client.client_id,

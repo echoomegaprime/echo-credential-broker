@@ -6,6 +6,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { MemoryOAuthStore, SqlOAuthStore, type OAuthStore } from "./oauth-store.ts";
 import {
   CODE_TTL_MS,
+  REFRESH_REUSE_GRACE_MS,
   SUPPORTED_SCOPES,
   configureOAuth,
   handleAuthorizationServerMetadata,
@@ -727,6 +728,7 @@ describe("token endpoint", () => {
     assert.notEqual(second.refresh_token, first.refresh_token);
     assert.ok(await authenticateRequest(bearer(second.access_token)));
 
+    h.clock.advance(REFRESH_REUSE_GRACE_MS + 1);
     const replay = await token({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: clientId });
     assert.equal(replay.status, 400);
     assert.equal(((await replay.json()) as { error: string }).error, "invalid_grant");
@@ -734,6 +736,28 @@ describe("token endpoint", () => {
     assert.equal(await authenticateRequest(bearer(second.access_token)), null);
     const afterKill = await token({ grant_type: "refresh_token", refresh_token: second.refresh_token, client_id: clientId });
     assert.equal(afterKill.status, 400);
+  });
+
+  it("tolerates a concurrent refresh inside the grace window without revoking the family", async () => {
+    const { clientId, tokens: first } = await fullFlow(h);
+    const a = await tokenJson(await token({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: clientId }));
+    h.clock.advance(REFRESH_REUSE_GRACE_MS - 1);
+    const b = await tokenJson(await token({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: clientId }));
+    assert.notEqual(b.refresh_token, a.refresh_token);
+    assert.notEqual(b.access_token, a.access_token);
+    assert.ok(await authenticateRequest(bearer(a.access_token)));
+    assert.ok(await authenticateRequest(bearer(b.access_token)));
+    // Both successors stay usable: each caller carries on with its own chain.
+    const a2 = await tokenJson(await token({ grant_type: "refresh_token", refresh_token: a.refresh_token, client_id: clientId }));
+    const b2 = await tokenJson(await token({ grant_type: "refresh_token", refresh_token: b.refresh_token, client_id: clientId }));
+    assert.ok(await authenticateRequest(bearer(a2.access_token)));
+    // Past the window the original token is a replay again and the family dies.
+    h.clock.advance(2);
+    const late = await token({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: clientId });
+    assert.equal(late.status, 400);
+    assert.equal(((await late.json()) as { error: string }).error, "invalid_grant");
+    assert.equal(await authenticateRequest(bearer(a2.access_token)), null);
+    assert.equal(await authenticateRequest(bearer(b2.access_token)), null);
   });
 
   it("refresh can narrow but never widen scope, and keeps the original grant on the new refresh token", async () => {
@@ -1002,6 +1026,7 @@ describe("secret handling", () => {
     // code replay below correctly revokes the whole family.)
     const rotated = await tokenJson(await token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId }));
     await token({ grant_type: "refresh_token", refresh_token: rotated.refresh_token, client_id: "oc_AAAAAAAAAAAAAAAAAAAAAA" });
+    h.clock.advance(REFRESH_REUSE_GRACE_MS + 1);
     await token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId });
     await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId });
     await token({ grant_type: "authorization_code", code: `evc_${"B".repeat(43)}`, code_verifier: verifier, client_id: clientId });
@@ -1054,6 +1079,8 @@ describe("SqlOAuthStore over PGlite with migrations/0002_vault_oauth.sql", () =>
       await token({ grant_type: "refresh_token", refresh_token: fresh.tokens.refresh_token, client_id: fresh.clientId }),
     );
     assert.ok(await authenticateRequest(bearer(rotated.access_token)));
+    assert.equal((await token({ grant_type: "refresh_token", refresh_token: fresh.tokens.refresh_token, client_id: fresh.clientId })).status, 200, "a concurrent refresh inside the grace window is tolerated in SQL too");
+    h.clock.advance(REFRESH_REUSE_GRACE_MS + 1);
     assert.equal((await token({ grant_type: "refresh_token", refresh_token: fresh.tokens.refresh_token, client_id: fresh.clientId })).status, 400);
     assert.equal(await authenticateRequest(bearer(rotated.access_token)), null);
 
