@@ -1784,7 +1784,7 @@ describe("migration 0011 on PGlite", () => {
     const dir = new URL("../../../../migrations/", import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
     assert.equal(files.filter((f) => f <= "0011_vault_owner_console.sql").at(-1), "0011_vault_owner_console.sql");
-    assert.equal(files.at(-1), "0013_vault_injectors.sql");
+    assert.equal(files.at(-1), "0014_vault_card_caps.sql");
     assert.equal(files.filter((f) => f.startsWith("0011_")).length, 1);
     const { PGlite } = await import("@electric-sql/pglite");
     const all = new PGlite();

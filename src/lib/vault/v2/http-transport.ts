@@ -20,7 +20,7 @@ import { redactValue, safeJson } from "../redaction.ts";
 import { INVARIANT } from "../types.ts";
 import { ensureV2Configured } from "./bootstrap.ts";
 import type { ClientIdentity } from "./contracts.ts";
-import { dispatchTool, listTools, type GatewayDeps } from "./gateway.ts";
+import { APP_ONLY_TOOLS, dispatchTool, listTools, type GatewayDeps } from "./gateway.ts";
 import { authenticateRequest, wwwAuthenticateHeader } from "./identity.ts";
 import { PROTECTED_RESOURCE_METADATA_PATH } from "./oauth-server.ts";
 import { authenticateWorkload } from "./workload.ts";
@@ -113,6 +113,8 @@ export async function handleRestTool(request: Request, deps: GatewayDeps = {}): 
     arguments?: unknown;
   };
   if (typeof tool !== "string" || !tool) return json(400, { ok: false, error: "tool_required" });
+  // App-only tools serve a widget through an MCP host; this transport has none, and its results carry no `_meta`.
+  if (APP_ONLY_TOOLS.has(tool)) return json(403, { ok: false, error: "app_only_tool" });
   const result = redactValue(await dispatchTool(identity, tool, args ?? {}, deps));
   log.info("rest_tool", { client_id: identity.client_id, tool: tool.slice(0, 64), ok: result.ok });
   return json(200, { ok: true, result });
