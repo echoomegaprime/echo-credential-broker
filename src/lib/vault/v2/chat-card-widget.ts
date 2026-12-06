@@ -121,7 +121,7 @@ const SCRIPT = String.raw`(function () {
       main.appendChild(el("h1", "", "Saved to the vault"));
       var dl0 = el("dl"); main.appendChild(dl0);
       row(dl0, "Entry", state.saved.label);
-      row(dl0, "Fingerprint", state.saved.fingerprint + " (" + state.saved.secret_length + " characters)");
+      row(dl0, "Saved", state.saved.at);
       main.appendChild(el("p", "muted", "The value was sent straight to the vault. It is not shown again and the agent never sees it."));
       return;
     }
@@ -224,7 +224,7 @@ const SCRIPT = String.raw`(function () {
       if (res && res.ok && res.entry) {
         var id = state.cardId;
         wipe();
-        state.saved = { label: String(res.entry.label), fingerprint: String(res.entry.fingerprint), secret_length: Number(res.entry.secret_length) };
+        state.saved = { label: String(res.entry.label), at: new Date(res.saved_at || Date.now()).toLocaleString() };
         setPhase("saved");
         tellHost("ECHO Vault card " + id + ": the owner saved the credential. It is stored; use it with entry_use.");
       } else if (res && res.retryable && state.cap) {

@@ -1,0 +1,664 @@
+{
+  "both": {
+    "request": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"pending\",\"expires_at\":\"<time>\",\"next\":\"The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.\"}}"
+        }
+      ],
+      "isError": false,
+      "structuredContent": {
+        "ok": true,
+        "data": {
+          "card_id": "<card1>",
+          "status": "pending",
+          "expires_at": "<time>",
+          "next": "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use."
+        }
+      }
+    },
+    "telegram": [
+      {
+        "url": "https://api.telegram.org/bot<token>/sendMessage",
+        "method": "POST",
+        "body": {
+          "chat_id": "424242",
+          "text": "ECHO Vault: new credential requested\n\nClient: Claude (oc_transcript)\nSite: github.com\nAccount: echo-bot\nKind: api_key\nPurpose: general\nReason: need the bot key\nThis creates a new entry.\nExpires: <time>\n\nOpen this single-use link to type the secret:\nhttps://vault.example.test/card/<token3>",
+          "link_preview_options": {
+            "is_disabled": true
+          }
+        }
+      }
+    ],
+    "page_get": {
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "no-store"
+        ],
+        [
+          "content-security-policy",
+          "default-src 'none'; style-src 'sha256-m+TGVEKMBc4MI0eCMTI4vjhNQm3dB6YyqZQv3gFcWI8='; img-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "cross-origin-opener-policy",
+          "same-origin"
+        ],
+        [
+          "cross-origin-resource-policy",
+          "same-origin"
+        ],
+        [
+          "pragma",
+          "no-cache"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-frame-options",
+          "DENY"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Enter credential</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Enter credential</h1><p>Type the credential. It goes straight to the vault; the requesting agent never sees it.</p><dl><dt>Requested by</dt><dd>Claude (oc_transcript)</dd><dt>Reason</dt><dd>need the bot key</dd><dt>Kind</dt><dd>api_key</dd><dt>Link expires</dt><dd><time></dd></dl><form method=\"post\" autocomplete=\"off\"><label for=\"f-site\">Site</label><input id=\"f-site\" name=\"site\" type=\"text\" value=\"github.com\" maxlength=\"253\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" required><label for=\"f-account\">Account (username or email)</label><input id=\"f-account\" name=\"account\" type=\"text\" value=\"echo-bot\" maxlength=\"254\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" required><label for=\"f-purpose\">Purpose tag</label><input id=\"f-purpose\" name=\"purpose\" type=\"text\" value=\"general\" maxlength=\"64\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"><label for=\"f-secret\">Secret</label><input id=\"f-secret\" name=\"secret\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" minlength=\"8\" maxlength=\"4096\" required><button type=\"submit\">Store in vault</button></form><p class=\"muted\">Single use. The secret is not shown again.</p></main></body></html>"
+    },
+    "status_pending": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"pending\",\"expires_at\":\"<time>\"}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "card_id": "<card1>",
+            "status": "pending",
+            "expires_at": "<time>"
+          }
+        }
+      }
+    },
+    "page_post": {
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "no-store"
+        ],
+        [
+          "content-security-policy",
+          "default-src 'none'; style-src 'sha256-m+TGVEKMBc4MI0eCMTI4vjhNQm3dB6YyqZQv3gFcWI8='; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "cross-origin-opener-policy",
+          "same-origin"
+        ],
+        [
+          "cross-origin-resource-policy",
+          "same-origin"
+        ],
+        [
+          "pragma",
+          "no-cache"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-frame-options",
+          "DENY"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Stored in vault</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Stored in vault</h1><p>The credential was stored. You can close this page.</p><dl><dt>Entry</dt><dd>github.com — echo-bot — general</dd><dt>Kind</dt><dd>api_key</dd><dt>Default for this site</dt><dd>yes</dd><dt>Fingerprint</dt><dd>4b09b311 (34 characters)</dd></dl></main></body></html>"
+    },
+    "page_after": {
+      "status": 410,
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Card unavailable</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Card unavailable</h1><p>This card link is invalid, expired or already used. Ask the agent to request a new card.</p></main></body></html>"
+    },
+    "status_done": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"completed\",\"expires_at\":\"<time>\",\"entry_id\":\"<entry2>\",\"entry\":{\"id\":\"<entry2>\",\"ref\":\"vault://entry/<entry2>\",\"site\":\"github.com\",\"account\":\"echo-bot\",\"purpose\":\"general\",\"label\":\"github.com — echo-bot — general\",\"kind\":\"api_key\",\"is_default\":true,\"status\":\"active\",\"created_at\":\"<time>\",\"updated_at\":\"<time>\",\"last_used_at\":null,\"last_verified_at\":null}}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "card_id": "<card1>",
+            "status": "completed",
+            "expires_at": "<time>",
+            "entry_id": "<entry2>",
+            "entry": {
+              "id": "<entry2>",
+              "ref": "vault://entry/<entry2>",
+              "site": "github.com",
+              "account": "echo-bot",
+              "purpose": "general",
+              "label": "github.com — echo-bot — general",
+              "kind": "api_key",
+              "is_default": true,
+              "status": "active",
+              "created_at": "<time>",
+              "updated_at": "<time>",
+              "last_used_at": null,
+              "last_verified_at": null
+            }
+          }
+        }
+      }
+    },
+    "entry_list": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"entries\":[{\"id\":\"<entry2>\",\"ref\":\"vault://entry/<entry2>\",\"site\":\"github.com\",\"account\":\"echo-bot\",\"purpose\":\"general\",\"label\":\"github.com — echo-bot — general\",\"kind\":\"api_key\",\"is_default\":true,\"status\":\"active\",\"created_at\":\"<time>\",\"updated_at\":\"<time>\",\"last_used_at\":null,\"last_verified_at\":null}]}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "entries": [
+              {
+                "id": "<entry2>",
+                "ref": "vault://entry/<entry2>",
+                "site": "github.com",
+                "account": "echo-bot",
+                "purpose": "general",
+                "label": "github.com — echo-bot — general",
+                "kind": "api_key",
+                "is_default": true,
+                "status": "active",
+                "created_at": "<time>",
+                "updated_at": "<time>",
+                "last_used_at": null,
+                "last_verified_at": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    "stored_entries": [
+      {
+        "id": "<entry2>",
+        "ref": "vault://entry/<entry2>",
+        "site": "github.com",
+        "account": "echo-bot",
+        "purpose": "general",
+        "label": "github.com — echo-bot — general",
+        "kind": "api_key",
+        "is_default": true,
+        "status": "active",
+        "fingerprint": "4b09b311",
+        "secret_length": 34,
+        "created_at": "<time>",
+        "updated_at": "<time>",
+        "last_used_at": null,
+        "last_verified_at": null,
+        "rotation_mode": "manual",
+        "rotate_interval_days": null,
+        "last_rotated_at": null,
+        "rotate_by": null,
+        "rotation_count": 0,
+        "last_rotation_error": null,
+        "provider_token_id": null
+      }
+    ],
+    "stored_cards": [
+      {
+        "id": "<card1>",
+        "token_hash": "<hash>",
+        "client_id": "oc_transcript",
+        "client_name": "Claude",
+        "site": "github.com",
+        "account": "echo-bot",
+        "purpose": null,
+        "kind": "api_key",
+        "reason": "need the bot key",
+        "entry_id": "<entry2>",
+        "is_reentry": false,
+        "status": "completed",
+        "created_at": "<time>",
+        "expires_at": "<time>",
+        "completed_at": "<time>"
+      }
+    ],
+    "stored_ledger": [
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.request",
+        "resource": "entry:github.com/echo-bot",
+        "decision": "allow",
+        "tier": 1,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 1,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.status",
+        "resource": "card:<card1>",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 2,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.entry.create",
+        "resource": "entry:github.com/echo-bot",
+        "decision": "escalate",
+        "tier": 2,
+        "result": "ok",
+        "credential_ref": "vault://entry/<entry2>",
+        "seq": 3,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.status",
+        "resource": "card:<card1>",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "credential_ref": "vault://entry/<entry2>",
+        "duration_ms": 0,
+        "seq": 4,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.entry.list",
+        "resource": "entry:github.com",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 5,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      }
+    ],
+    "stored_backend_secret_matches": true
+  },
+  "telegram": {
+    "request": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"pending\",\"expires_at\":\"<time>\",\"next\":\"The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.\"}}"
+        }
+      ],
+      "isError": false,
+      "structuredContent": {
+        "ok": true,
+        "data": {
+          "card_id": "<card1>",
+          "status": "pending",
+          "expires_at": "<time>",
+          "next": "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use."
+        }
+      }
+    },
+    "telegram": [
+      {
+        "url": "https://api.telegram.org/bot<token>/sendMessage",
+        "method": "POST",
+        "body": {
+          "chat_id": "424242",
+          "text": "ECHO Vault: new credential requested\n\nClient: Claude (oc_transcript)\nSite: github.com\nAccount: echo-bot\nKind: api_key\nPurpose: general\nReason: need the bot key\nThis creates a new entry.\nExpires: <time>\n\nOpen this single-use link to type the secret:\nhttps://vault.example.test/card/<token3>",
+          "link_preview_options": {
+            "is_disabled": true
+          }
+        }
+      }
+    ],
+    "page_get": {
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "no-store"
+        ],
+        [
+          "content-security-policy",
+          "default-src 'none'; style-src 'sha256-m+TGVEKMBc4MI0eCMTI4vjhNQm3dB6YyqZQv3gFcWI8='; img-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "cross-origin-opener-policy",
+          "same-origin"
+        ],
+        [
+          "cross-origin-resource-policy",
+          "same-origin"
+        ],
+        [
+          "pragma",
+          "no-cache"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-frame-options",
+          "DENY"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Enter credential</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Enter credential</h1><p>Type the credential. It goes straight to the vault; the requesting agent never sees it.</p><dl><dt>Requested by</dt><dd>Claude (oc_transcript)</dd><dt>Reason</dt><dd>need the bot key</dd><dt>Kind</dt><dd>api_key</dd><dt>Link expires</dt><dd><time></dd></dl><form method=\"post\" autocomplete=\"off\"><label for=\"f-site\">Site</label><input id=\"f-site\" name=\"site\" type=\"text\" value=\"github.com\" maxlength=\"253\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" required><label for=\"f-account\">Account (username or email)</label><input id=\"f-account\" name=\"account\" type=\"text\" value=\"echo-bot\" maxlength=\"254\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" required><label for=\"f-purpose\">Purpose tag</label><input id=\"f-purpose\" name=\"purpose\" type=\"text\" value=\"general\" maxlength=\"64\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"><label for=\"f-secret\">Secret</label><input id=\"f-secret\" name=\"secret\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" minlength=\"8\" maxlength=\"4096\" required><button type=\"submit\">Store in vault</button></form><p class=\"muted\">Single use. The secret is not shown again.</p></main></body></html>"
+    },
+    "status_pending": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"pending\",\"expires_at\":\"<time>\"}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "card_id": "<card1>",
+            "status": "pending",
+            "expires_at": "<time>"
+          }
+        }
+      }
+    },
+    "page_post": {
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "no-store"
+        ],
+        [
+          "content-security-policy",
+          "default-src 'none'; style-src 'sha256-m+TGVEKMBc4MI0eCMTI4vjhNQm3dB6YyqZQv3gFcWI8='; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "cross-origin-opener-policy",
+          "same-origin"
+        ],
+        [
+          "cross-origin-resource-policy",
+          "same-origin"
+        ],
+        [
+          "pragma",
+          "no-cache"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-frame-options",
+          "DENY"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Stored in vault</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Stored in vault</h1><p>The credential was stored. You can close this page.</p><dl><dt>Entry</dt><dd>github.com — echo-bot — general</dd><dt>Kind</dt><dd>api_key</dd><dt>Default for this site</dt><dd>yes</dd><dt>Fingerprint</dt><dd>4b09b311 (34 characters)</dd></dl></main></body></html>"
+    },
+    "page_after": {
+      "status": 410,
+      "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Card unavailable</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}main{max-width:30rem;margin:0 auto;padding:1.5rem}h1{font-size:1.25rem}label{display:block;margin:.9rem 0 .25rem;font-weight:600}input,textarea{box-sizing:border-box;width:100%;padding:.6rem;font:inherit;color:inherit;background:#1a1d24;border:1px solid #3a3f4b;border-radius:.4rem}button{margin-top:1.2rem;width:100%;padding:.7rem;font:inherit;font-weight:600;color:#0f1115;background:#8ab4f8;border:0;border-radius:.4rem}dl{margin:0}dt{margin-top:.6rem;color:#9aa0a6;font-size:.85rem}dd{margin:0;word-break:break-word}.err{padding:.6rem;border:1px solid #f28b82;border-radius:.4rem;color:#f28b82}.muted{color:#9aa0a6;font-size:.85rem}</style></head><body><main><h1>Card unavailable</h1><p>This card link is invalid, expired or already used. Ask the agent to request a new card.</p></main></body></html>"
+    },
+    "status_done": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"card_id\":\"<card1>\",\"status\":\"completed\",\"expires_at\":\"<time>\",\"entry_id\":\"<entry2>\",\"entry\":{\"id\":\"<entry2>\",\"ref\":\"vault://entry/<entry2>\",\"site\":\"github.com\",\"account\":\"echo-bot\",\"purpose\":\"general\",\"label\":\"github.com — echo-bot — general\",\"kind\":\"api_key\",\"is_default\":true,\"status\":\"active\",\"created_at\":\"<time>\",\"updated_at\":\"<time>\",\"last_used_at\":null,\"last_verified_at\":null}}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "card_id": "<card1>",
+            "status": "completed",
+            "expires_at": "<time>",
+            "entry_id": "<entry2>",
+            "entry": {
+              "id": "<entry2>",
+              "ref": "vault://entry/<entry2>",
+              "site": "github.com",
+              "account": "echo-bot",
+              "purpose": "general",
+              "label": "github.com — echo-bot — general",
+              "kind": "api_key",
+              "is_default": true,
+              "status": "active",
+              "created_at": "<time>",
+              "updated_at": "<time>",
+              "last_used_at": null,
+              "last_verified_at": null
+            }
+          }
+        }
+      }
+    },
+    "entry_list": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"ok\":true,\"data\":{\"entries\":[{\"id\":\"<entry2>\",\"ref\":\"vault://entry/<entry2>\",\"site\":\"github.com\",\"account\":\"echo-bot\",\"purpose\":\"general\",\"label\":\"github.com — echo-bot — general\",\"kind\":\"api_key\",\"is_default\":true,\"status\":\"active\",\"created_at\":\"<time>\",\"updated_at\":\"<time>\",\"last_used_at\":null,\"last_verified_at\":null}]}}"
+          }
+        ],
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "data": {
+            "entries": [
+              {
+                "id": "<entry2>",
+                "ref": "vault://entry/<entry2>",
+                "site": "github.com",
+                "account": "echo-bot",
+                "purpose": "general",
+                "label": "github.com — echo-bot — general",
+                "kind": "api_key",
+                "is_default": true,
+                "status": "active",
+                "created_at": "<time>",
+                "updated_at": "<time>",
+                "last_used_at": null,
+                "last_verified_at": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    "stored_entries": [
+      {
+        "id": "<entry2>",
+        "ref": "vault://entry/<entry2>",
+        "site": "github.com",
+        "account": "echo-bot",
+        "purpose": "general",
+        "label": "github.com — echo-bot — general",
+        "kind": "api_key",
+        "is_default": true,
+        "status": "active",
+        "fingerprint": "4b09b311",
+        "secret_length": 34,
+        "created_at": "<time>",
+        "updated_at": "<time>",
+        "last_used_at": null,
+        "last_verified_at": null,
+        "rotation_mode": "manual",
+        "rotate_interval_days": null,
+        "last_rotated_at": null,
+        "rotate_by": null,
+        "rotation_count": 0,
+        "last_rotation_error": null,
+        "provider_token_id": null
+      }
+    ],
+    "stored_cards": [
+      {
+        "id": "<card1>",
+        "token_hash": "<hash>",
+        "client_id": "oc_transcript",
+        "client_name": "Claude",
+        "site": "github.com",
+        "account": "echo-bot",
+        "purpose": null,
+        "kind": "api_key",
+        "reason": "need the bot key",
+        "entry_id": "<entry2>",
+        "is_reentry": false,
+        "status": "completed",
+        "created_at": "<time>",
+        "expires_at": "<time>",
+        "completed_at": "<time>"
+      }
+    ],
+    "stored_ledger": [
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.request",
+        "resource": "entry:github.com/echo-bot",
+        "decision": "allow",
+        "tier": 1,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 1,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.status",
+        "resource": "card:<card1>",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 2,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.entry.create",
+        "resource": "entry:github.com/echo-bot",
+        "decision": "escalate",
+        "tier": 2,
+        "result": "ok",
+        "credential_ref": "vault://entry/<entry2>",
+        "seq": 3,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.card.status",
+        "resource": "card:<card1>",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "credential_ref": "vault://entry/<entry2>",
+        "duration_ms": 0,
+        "seq": 4,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      },
+      {
+        "client_id": "oc_transcript",
+        "capability": "vault.entry.list",
+        "resource": "entry:github.com",
+        "decision": "allow",
+        "tier": 0,
+        "result": "ok",
+        "duration_ms": 0,
+        "seq": 5,
+        "id": "<uuid>",
+        "timestamp": "<time>"
+      }
+    ],
+    "stored_backend_secret_matches": true
+  }
+}

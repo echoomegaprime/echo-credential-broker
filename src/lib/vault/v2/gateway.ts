@@ -1028,19 +1028,15 @@ function cardRequestPlan(a: Record<string, unknown>, env: Env, reason: string): 
           { client: env.identity, site, account, purpose, kind, reason, entry_id: entryId },
           { ...env.deps.cards, ledger: async () => undefined },
         );
-        const where =
-          receipt.delivery === "telegram"
-            ? "The owner received a single-use link on Telegram."
-            : receipt.delivery === "chat"
-              ? "The owner can type it in the card shown in the chat."
-              : "The owner can type it in the card shown in the chat, or on the single-use link sent to Telegram.";
+        // "both" and "telegram" return exactly the text this tool returned before the in-chat card existed.
+        const next =
+          receipt.delivery === "chat"
+            ? "The owner can type it in the card shown in the chat. Poll entry_card_status; when it is completed, use the entry with entry_use. You never receive the value."
+            : "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.";
         return {
           result: {
             ok: true,
-            data: {
-              ...receipt,
-              next: `${where} Poll entry_card_status; when it is completed, use the entry with entry_use. You never receive the value.`,
-            },
+            data: { ...receipt, next },
           },
         };
       } catch (err) {

@@ -983,7 +983,7 @@ describe("owner acceptance: two GitHub accounts, two clients, use without read",
     const cardA = expectOk(
       await w.call(clientA, "entry_request_card", { site: "github.com", account: "echoomegaprime", kind: "api_key", purpose: "main", reason: "need the main GitHub account" }),
     );
-    assert.deepEqual(Object.keys(cardA).sort(), ["card_id", "delivery", "expires_at", "next", "status"]);
+    assert.deepEqual(Object.keys(cardA).sort(), ["card_id", "expires_at", "next", "status"]);
     assert.equal(expectOk(await w.call(clientA, "entry_card_status", { card_id: cardA.card_id })).status, "pending");
     expectFail(await w.call(clientB, "entry_card_status", { card_id: cardA.card_id }), "card_not_found");
     assert.equal((await w.fillLatestCard({ secret: SECRET_ECHO })).status, 200);

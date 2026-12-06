@@ -412,7 +412,7 @@ function runSuite(name: string, makeStores: () => Promise<Stores>) {
         w.deps,
       );
       // The requester gets exactly these three fields — no token, no link.
-      assert.deepEqual(Object.keys(receipt).sort(), ["card_id", "delivery", "expires_at", "status"]);
+      assert.deepEqual(Object.keys(receipt).sort(), ["card_id", "expires_at", "status"]);
       assert.equal(receipt.status, "pending");
       assert.equal(Date.parse(receipt.expires_at) - w.clock.t, CARD_TTL_MS);
       assert.equal(CARD_TTL_MS, 30 * 60 * 1000);

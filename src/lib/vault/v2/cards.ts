@@ -1661,8 +1661,11 @@ export interface CardReceipt {
   card_id: string;
   status: "pending";
   expires_at: string;
-  /** Where the owner can complete the card: "both" (Telegram link + in-chat card), "chat" or "telegram". */
-  delivery: CardDelivery;
+  /**
+   * Present ONLY when delivery is "chat" (no Telegram message). In "both" and "telegram" the receipt is exactly
+   * what it was before the in-chat card existed, so the Telegram flow's results are unchanged.
+   */
+  delivery?: "chat";
 }
 
 /**
@@ -1788,9 +1791,11 @@ export async function requestCard(input: RequestCardInput, deps: CardsDeps = {})
     kind,
     reentry: card.is_reentry,
     expires_at: card.expires_at,
-    delivery,
+    ...(delivery === "chat" ? { delivery } : {}),
   });
-  return { card_id: card.id, status: "pending", expires_at: card.expires_at, delivery };
+  return delivery === "chat"
+    ? { card_id: card.id, status: "pending", expires_at: card.expires_at, delivery }
+    : { card_id: card.id, status: "pending", expires_at: card.expires_at };
 }
 
 function cardExpired(card: CardRecord, nowMs: number): boolean {
@@ -2136,7 +2141,7 @@ async function submitResolvedCard(
     client_id: card.client_id,
     site: entry.site,
     reentry: target !== null,
-    via,
+    ...(via === "chat" ? { via } : {}),
   });
   return cookieCounts
     ? { ok: true, entry: publicEntry(entry), reentry: target !== null, cookies: cookieCounts }

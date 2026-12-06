@@ -43,7 +43,6 @@ import {
   type CardSubmission,
   type CardSubmitFailure,
   type CardView,
-  type EntryMetadata,
 } from "./cards.ts";
 import type { ClientIdentity } from "./contracts.ts";
 
@@ -62,6 +61,13 @@ const VERIFIER_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 
 export interface CardCapRecord {
   card_id: string;
+  /**
+   * The OAuth client that requested the card and was the only one allowed to
+   * open it. This server has no MCP-session identity (the transport is stateless
+   * HTTP), so the client id is the binding. Redeem re-checks that the card still
+   * belongs to this client.
+   */
+  client_id: string;
   /** sha256 hex of the capability. */
   cap_hash: string;
   /** base64url(sha256(verifier)), chosen by the widget. */
@@ -131,24 +137,25 @@ export class SqlCardCapStore implements CardCapStore {
 
   async put(rec: CardCapRecord): Promise<void> {
     await (await this.sql()).query(
-      `insert into vault_card_caps (card_id, cap_hash, challenge, opened_at, expires_at, attempts, spent)
-       values ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, 0, false)
+      `insert into vault_card_caps (card_id, client_id, cap_hash, challenge, opened_at, expires_at, attempts, spent)
+       values ($1::text, $2::text, $3::text, $4::text, $5::timestamptz, $6::timestamptz, 0, false)
        on conflict (card_id) do update
-         set cap_hash = excluded.cap_hash, challenge = excluded.challenge, opened_at = excluded.opened_at,
-             expires_at = excluded.expires_at, attempts = 0, spent = false`,
-      [rec.card_id, rec.cap_hash, rec.challenge, rec.opened_at, rec.expires_at],
+         set client_id = excluded.client_id, cap_hash = excluded.cap_hash, challenge = excluded.challenge,
+             opened_at = excluded.opened_at, expires_at = excluded.expires_at, attempts = 0, spent = false`,
+      [rec.card_id, rec.client_id, rec.cap_hash, rec.challenge, rec.opened_at, rec.expires_at],
     );
   }
 
   async get(cardId: string): Promise<CardCapRecord | null> {
     const rows = await (await this.sql()).query<Record<string, unknown>>(
-      "select card_id, cap_hash, challenge, opened_at, expires_at, attempts, spent from vault_card_caps where card_id = $1::text",
+      "select card_id, client_id, cap_hash, challenge, opened_at, expires_at, attempts, spent from vault_card_caps where card_id = $1::text",
       [cardId],
     );
     const r = rows[0];
     if (!r) return null;
     return {
       card_id: String(r.card_id),
+      client_id: String(r.client_id),
       cap_hash: String(r.cap_hash),
       challenge: String(r.challenge),
       opened_at: iso(r.opened_at),
@@ -232,6 +239,7 @@ export async function openChatCard(input: ChatCardOpenInput, deps: ChatCardDeps 
   const capExpires = new Date(capExpiresMs).toISOString();
   await capStore(deps).put({
     card_id: card.id,
+    client_id: card.client_id,
     cap_hash: sha256Hex(cap),
     challenge: input.challenge,
     opened_at: nowIso,
@@ -257,6 +265,17 @@ export interface ChatCardRedeemInput {
   cancel?: unknown;
 }
 
+/** The only facts the in-chat path returns about a saved entry. */
+export interface ChatCardSavedEntry {
+  id: string;
+  site: string;
+  account: string;
+  purpose: string;
+  label: string;
+  kind: string;
+  is_default: boolean;
+}
+
 export type ChatCardFailure =
   | "invalid_capability"
   | "capability_expired"
@@ -269,9 +288,10 @@ export type ChatCardRedeemResult =
   | {
       ok: true;
       cancelled?: true;
-      entry?: EntryMetadata;
+      /** What exists now: identity and label only. No value-derived field (no fingerprint, hash, length or cookie counts). */
+      entry?: ChatCardSavedEntry;
       reentry?: boolean;
-      cookies?: { stored: number; skipped: { short_value: number; expired: number; other_site: number } };
+      saved_at?: string;
     }
   | { ok: false; code: ChatCardFailure; message: string; detail?: string; retryable: boolean };
 
@@ -296,6 +316,12 @@ export async function redeemChatCard(input: ChatCardRedeemInput, deps: ChatCardD
   const verifierOk = rec ? constantTimeEqual(rec.challenge, s256(verifier)) : false;
   if (!rec || !capOk || !verifierOk) {
     log.warn("vault_chat_card_redeem_rejected", { reason: "invalid_capability", card_id: shapeOk ? cardId : "unknown" });
+    return fail("invalid_capability", "This in-chat card is not valid. Ask the agent for a new card.");
+  }
+  // The capability is bound to the client that requested the card; if the card no longer belongs to it, it is void.
+  const owner = await cards.get(cardId);
+  if (!owner || owner.client_id !== rec.client_id) {
+    log.warn("vault_chat_card_redeem_rejected", { reason: "invalid_capability", card_id: cardId });
     return fail("invalid_capability", "This in-chat card is not valid. Ask the agent for a new card.");
   }
   // From here the caller proved it is the widget that opened this card.
@@ -324,9 +350,13 @@ export async function redeemChatCard(input: ChatCardRedeemInput, deps: ChatCardD
   const result = await submitCardForChat(cardId, submission, deps);
   if (result.ok) {
     await caps.spend(cardId);
-    return result.cookies
-      ? { ok: true, entry: result.entry, reentry: result.reentry, cookies: result.cookies }
-      : { ok: true, entry: result.entry, reentry: result.reentry };
+    const e = result.entry;
+    return {
+      ok: true,
+      entry: { id: e.id, site: e.site, account: e.account, purpose: e.purpose, label: e.label, kind: e.kind, is_default: e.is_default },
+      reentry: result.reentry,
+      saved_at: e.updated_at,
+    };
   }
   // A card that is gone for good burns the capability; a validation failure leaves it for a retry.
   const retryable = result.card !== undefined;

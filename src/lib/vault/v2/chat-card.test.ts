@@ -8,12 +8,13 @@ import type { Sql } from "../../db.ts";
 import { FakeVaultBackend } from "../backend.ts";
 import { handleMcpRequest } from "../mcp.ts";
 import { handleCardRequest } from "./card-pages.ts";
-import { CARD_TTL_MS, MemoryCardStore, MemoryEntryStore, SqlCardStore, SqlEntryStore, requestCard, type CardsDeps } from "./cards.ts";
+import { CARD_TTL_MS, MemoryCardStore, MemoryEntryStore, SqlCardStore, SqlEntryStore, requestCard, secretFingerprint, type CardsDeps } from "./cards.ts";
 import { CHAT_CAP_TTL_MS, CHAT_CARD_META_KEY, MAX_REDEEM_ATTEMPTS, MemoryCardCapStore, SqlCardCapStore, openChatCard, s256, type ChatCardDeps } from "./chat-card.ts";
 import { handleChatCardRedeem, widgetOriginAllowed } from "./chat-card-http.ts";
 import {
   CARD_WIDGET_URI,
   WIDGET_SCRIPT,
+  WIDGET_STYLE,
   WIDGET_SCRIPT_HASH,
   WIDGET_STYLE_HASH,
   readCardWidget,
@@ -23,6 +24,7 @@ import {
 import type { ClientIdentity } from "./contracts.ts";
 import { APP_ONLY_TOOLS, listTools, type GatewayDeps } from "./gateway.ts";
 import { Ledger, MemoryLedgerStore } from "./ledger.ts";
+import { TRANSCRIPT_SECRET, runTelegramFlow } from "./telegram-transcript.ts";
 import { MemoryRateLimitStore, setDefaultRateLimitStore } from "./rate-limit-store.ts";
 
 setDefaultRateLimitStore(new MemoryRateLimitStore());
@@ -148,6 +150,24 @@ function makeWorld(env: NodeJS.ProcessEnv = ENV) {
     return m[1];
   };
 
+  /**
+   * Everything derived from a typed value that must NOT appear on the in-chat path: sha256 (hex, base64, base64url),
+   * the repo's own fingerprint, and the decimal length next to a label or key.
+   */
+  const derived = (v: string): string[] => {
+    const h = createHash("sha256").update(v);
+    const n = v.length;
+    return [
+      h.copy().digest("hex"),
+      h.copy().digest("base64"),
+      h.copy().digest("base64url"),
+      secretFingerprint(v),
+      `${n} characters`,
+      `"secret_length":${n}`,
+      `"length":${n}`,
+      `"secret_length": ${n}`,
+    ];
+  };
   const leakScan = async (secrets: string[] = ALL) => {
     const hay: Record<string, string> = {
       "mcp responses and http bodies": JSON.stringify(seen),
@@ -155,16 +175,25 @@ function makeWorld(env: NodeJS.ProcessEnv = ENV) {
       "ledger rows": JSON.stringify(await ledgerStore.scanAscending(0, 1000)),
       "ledger inputs": JSON.stringify(ledgerInputs),
       "card rows": JSON.stringify(cards.dumpForTests()),
-      "entry rows": JSON.stringify(entries.dumpForTests()),
       "capability rows": JSON.stringify(caps.dumpForTests()),
       "telegram payloads": JSON.stringify(tg),
     };
+    // The entry row is the existing metadata store (it keeps fingerprint and length by design, see the PR notes);
+    // it must still never hold the value itself.
+    const entryRows = JSON.stringify(entries.dumpForTests());
+    for (const s of secrets) {
+      assert.ok(!entryRows.includes(s) && !entryRows.includes(Buffer.from(s).toString("base64")), "typed value found in entry rows");
+    }
     for (const [where, text] of Object.entries(hay)) {
       for (const s of secrets) {
         assert.ok(!text.includes(s), `typed value found in ${where}`);
         assert.ok(!text.includes(Buffer.from(s).toString("base64")), `base64 typed value found in ${where}`);
+        for (const d of derived(s)) assert.ok(!text.includes(d), `value-derived material (${d.length > 12 ? d.slice(0, 8) + "..." : d}) found in ${where}`);
       }
     }
+    // No fingerprint / length key is ever returned on this path.
+    const wire = JSON.stringify(seen) + hay["ledger rows"] + hay["ledger inputs"] + hay["process output"];
+    assert.ok(!/"fingerprint"|"secret_length"|fingerprint=|secret_length=/.test(wire), "a fingerprint or length key was recorded or returned");
   };
   return { tg, backend, ledgerStore, ledgerInputs, clock, entries, cards, caps, cardsDeps, chat, gw, seen, rpc, tool, verifier, challenge, requestAndOpen, redeem, telegramToken, leakScan };
 }
@@ -216,12 +245,11 @@ describe("in-chat card: tool surface and MCP Apps declaration", () => {
     const asked = await w.tool(CLAUDE, "entry_request_card", { site: "github.com", account: "echo-bot", kind: "api_key", reason: "need the bot key" });
     assert.equal(asked._meta, undefined, "the request result carries no capability");
     const data = asked.structuredContent.data;
-    assert.deepEqual(Object.keys(data).sort(), ["card_id", "delivery", "expires_at", "next", "status"]);
+    assert.deepEqual(Object.keys(data).sort(), ["card_id", "expires_at", "next", "status"], "exactly the keys the Telegram-only tool returned");
     assert.equal(data.status, "pending");
-    assert.equal(data.delivery, "both");
+    assert.equal(data.next, "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.");
     const text = JSON.stringify(asked);
     assert.ok(!text.includes(w.telegramToken()), "the Telegram URL token is not in the result");
-    assert.ok(/never receive the value/.test(data.next));
     assert.ok(asked.content[0].text.includes(data.card_id));
   });
 
@@ -263,8 +291,9 @@ describe("in-chat card: the typed value never reaches the model, a tool, a log o
     const done = await w.redeem({ card_id: cardId, cap, verifier: v, secret: SECRET });
     assert.equal(done.status, 200, JSON.stringify(done.json));
     assert.equal(done.json.entry.label, "github.com — echo-bot — general");
-    assert.equal(done.json.entry.secret_length, SECRET.length);
-    assert.equal(done.json.entry.fingerprint, createHash("sha256").update(SECRET).digest("hex").slice(0, 8));
+    assert.deepEqual(Object.keys(done.json).sort(), ["entry", "ok", "reentry", "saved_at"]);
+    assert.deepEqual(Object.keys(done.json.entry).sort(), ["account", "id", "is_default", "kind", "label", "purpose", "site"]);
+    assert.match(done.json.saved_at, /^\d{4}-\d\d-\d\dT/);
     assert.equal(await secretInVault(w, done.json.entry.id), SECRET);
 
     const status = await w.tool(CLAUDE, "entry_card_status", { card_id: cardId });
@@ -284,7 +313,7 @@ describe("in-chat card: the typed value never reaches the model, a tool, a log o
     const { cardId, v, cap } = await w.requestAndOpen(CLAUDE, { site: "example.com", account: "svc", kind: "cookie" });
     const done = await w.redeem({ card_id: cardId, cap, verifier: v, secret: COOKIE_SECRET });
     assert.equal(done.status, 200, JSON.stringify(done.json));
-    assert.ok(done.json.cookies.stored >= 2);
+    assert.equal(done.json.cookies, undefined, "no cookie counts (derived from the value) are returned");
     await w.leakScan([COOKIE_SECRET, "zk39dd0aa77f1ce0b2e4", "qq98xx12ab34cd56ef78"]);
   });
 
@@ -466,7 +495,7 @@ describe("in-chat card: delivery settings and hosts without UI support", () => {
   it("default (both): Telegram link is sent AND the chat card opens", async () => {
     const w = makeWorld();
     const { asked, cap } = await w.requestAndOpen();
-    assert.equal(asked.structuredContent.data.delivery, "both");
+    assert.equal(asked.structuredContent.data.delivery, undefined, "the default result is unchanged: no delivery key");
     assert.equal(w.tg.length, 1);
     assert.match(String(w.tg[0].body.text), /\/card\/[A-Za-z0-9_-]{43}/);
     assert.ok(cap);
@@ -494,7 +523,7 @@ describe("in-chat card: delivery settings and hosts without UI support", () => {
   it("telegram only: the chat card refuses to open or redeem, the link works exactly as before", async () => {
     const w = makeWorld({ ...ENV, ECHO_VAULT_CARD_DELIVERY: "telegram" });
     const asked = await w.tool(CLAUDE, "entry_request_card", { site: "github.com", account: "echo-bot", kind: "api_key", reason: "r" });
-    assert.equal(asked.structuredContent.data.delivery, "telegram");
+    assert.equal(asked.structuredContent.data.delivery, undefined);
     const cardId = asked.structuredContent.data.card_id;
     const open = await w.tool(CLAUDE, "entry_card_open", { card_id: cardId, challenge: w.challenge(w.verifier()) });
     assert.equal(open.structuredContent.error, "chat_card_disabled");
@@ -512,7 +541,7 @@ describe("in-chat card: delivery settings and hosts without UI support", () => {
 
   it("an unknown setting value falls back to both", async () => {
     const w = makeWorld({ ...ENV, ECHO_VAULT_CARD_DELIVERY: "carrier-pigeon" });
-    assert.equal((await w.tool(CLAUDE, "entry_request_card", { site: "github.com", kind: "api_key", reason: "r" })).structuredContent.data.delivery, "both");
+    assert.equal((await w.tool(CLAUDE, "entry_request_card", { site: "github.com", kind: "api_key", reason: "r" })).structuredContent.data.delivery, undefined);
   });
 
   it("a host with no UI support (ignores _meta) still gets a working text result and the Telegram path", async () => {
@@ -660,6 +689,13 @@ function runWidget() {
   return { root, sent, deliver, fetches, setAnswer: (a: unknown) => (fetchAnswer = a), input: () => currentInput(), parent };
 }
 
+const derived0 = (v: string): string[] => [
+  createHash("sha256").update(v).digest("hex"),
+  createHash("sha256").update(v).digest("base64"),
+  createHash("sha256").update(v).digest("base64url"),
+  secretFingerprint(v),
+  `${v.length} characters`,
+];
 const HOSTILE = '<img src=x onerror="alert(1)"><script>steal()</script>';
 
 describe("in-chat card widget", () => {
@@ -710,7 +746,7 @@ describe("in-chat card widget", () => {
     assert.ok(account, "account field is offered for a card without a preset account");
     wd.input()!.value = SECRET;
     account.value = "echo-bot";
-    wd.setAnswer({ ok: true, entry: { label: "github.com — echo-bot — general", fingerprint: "ab12cd34", secret_length: SECRET.length } });
+    wd.setAnswer({ ok: true, saved_at: "2026-12-06T12:00:00.000Z", entry: { label: "github.com — echo-bot — general" } });
     wd.root.all().find((e) => e.tag === "button" && e._text === "Save")!.listeners.click[0]({ isTrusted: true });
     await tick();
     assert.equal(wd.fetches.length, 1);
@@ -730,10 +766,12 @@ describe("in-chat card widget", () => {
     const status = wd.sent.find((m) => m.method === "ui/message");
     assert.equal(status.params.content.text, `ECHO Vault card ${cardId}: the owner saved the credential. It is stored; use it with entry_use.`);
     assert.ok(!wd.sent.some((m) => m.method === "ui/update-model-context"));
-    // The saved state shows fingerprint and length only, and the value is nowhere in the DOM.
+    // The saved state shows the label and the time only; the value is nowhere in the DOM, and no fingerprint or length is shown.
     const shown = wd.root.textContent;
-    assert.ok(shown.includes("ab12cd34") && shown.includes(String(SECRET.length)));
+    assert.ok(shown.includes("github.com — echo-bot — general"));
+    assert.ok(!/fingerprint|characters|length/i.test(shown), shown);
     assert.ok(!shown.includes(SECRET));
+    for (const d of derived0(SECRET)) assert.ok(!shown.includes(d) && !toHost.includes(d), "value-derived material in the widget or host traffic");
   });
 
   it("a rejected submission clears the field and asks again; cancel posts cancel and stores nothing", async () => {
@@ -804,6 +842,125 @@ describe("in-chat card widget", () => {
     assert.equal(renderCardWidgetHtml(ORIGIN), html);
     assert.equal(readCardWidget({ ECHO_VAULT_PUBLIC_URL: "ftp://x" })._meta.ui.csp.connectDomains.length, 0);
     assert.equal(readCardWidget({ ECHO_VAULT_PUBLIC_URL: "https://u:p@x.test" })._meta.ui.csp.connectDomains.length, 0);
+  });
+});
+
+// ------------------------------------------------------------------ binding to the requesting client
+
+describe("in-chat card: the capability is bound to the requesting client", () => {
+  it("another client opening the card gets exactly the error a missing card gets, and changes nothing", async () => {
+    const w = makeWorld();
+    const first = await w.requestAndOpen(CLAUDE);
+    const before = JSON.stringify(w.caps.dumpForTests());
+    const challenge = w.challenge(w.verifier());
+    const other = await w.tool(OTHER, "entry_card_open", { card_id: first.cardId, challenge });
+    const missing = await w.tool(OTHER, "entry_card_open", { card_id: "vc_" + "e".repeat(32), challenge });
+    assert.equal(other.structuredContent.ok, false);
+    assert.deepEqual(other.structuredContent, missing.structuredContent, "a foreign card and a missing card are indistinguishable");
+    assert.equal(other._meta, undefined);
+    assert.equal(JSON.stringify(w.caps.dumpForTests()), before, "the other client did not replace or create a capability");
+    // The requesting client's widget still works.
+    assert.equal((await w.redeem({ card_id: first.cardId, cap: first.cap, verifier: first.v, secret: SECRET })).status, 200);
+  });
+
+  it("the capability row records the requesting client id and nothing about the typed value", async () => {
+    const w = makeWorld();
+    const { cardId } = await w.requestAndOpen(CLAUDE);
+    const rows = w.caps.dumpForTests();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].card_id, cardId);
+    assert.equal(rows[0].client_id, CLAUDE.client_id);
+  });
+
+  it("a capability whose bound client no longer matches the card is void, with the same fixed refusal", async () => {
+    const w = makeWorld();
+    const { cardId, v, cap } = await w.requestAndOpen(CLAUDE);
+    const wrong = await w.redeem({ card_id: cardId, cap: randomBytes(32).toString("base64url"), verifier: v, secret: SECRET });
+    const row = (await w.caps.get(cardId))!;
+    await w.caps.put({ ...row, client_id: OTHER.client_id });
+    const voided = await w.redeem({ card_id: cardId, cap, verifier: v, secret: SECRET });
+    assert.equal(voided.status, 403);
+    assert.deepEqual(voided.json, wrong.json, "same fixed error as any other bad capability");
+    assert.equal((await w.entries.list({})).length, 0);
+  });
+
+  it("redeem has no client identity of its own: possession of cap AND widget-only verifier is the proof", async () => {
+    const w = makeWorld();
+    const { cardId, cap } = await w.requestAndOpen(CLAUDE);
+    // A different client that somehow obtained the capability still cannot present it: no verifier, same fixed refusal.
+    const stolen = await w.redeem({ card_id: cardId, cap, secret: SECRET_2 }, { authorization: `Bearer ${OTHER.client_id}` });
+    assert.equal(stolen.status, 403);
+    assert.equal(stolen.json.error, "invalid_capability");
+    assert.equal((await w.entries.list({})).length, 0);
+  });
+});
+
+// ------------------------------------------------------------------ served from the vault's own surface
+
+describe("in-chat card: nothing third-party handles the typed value", () => {
+  it("the page names no origin but the vault's, loads nothing external, and the declared CSP lists only the vault origin", async () => {
+    const html = renderCardWidgetHtml(ORIGIN);
+    const origins = [...html.matchAll(/https?:\/\/[^\s"'<>;)]+/g)].map((m) => new URL(m[0]).origin);
+    assert.deepEqual([...new Set(origins)], [ORIGIN], "the only origin anywhere in the page is the vault");
+    assert.ok(!/<(link|img|iframe|frame|object|embed|audio|video|source|base|form|a)\b/i.test(html));
+    const markup = html.replace(/<script>[\s\S]*?<\/script>/, "<script></script>").replace(/<style>[\s\S]*?<\/style>/, "<style></style>");
+    assert.ok(!/\s(src|href|srcset|action|data)\s*=/i.test(markup), "no external-reference attributes in the markup");
+    assert.ok(!/@import|url\(|@font-face/i.test(WIDGET_STYLE));
+    assert.ok(!/https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]/i.test(WIDGET_SCRIPT.replace(/\/\/.*$/gm, "")), "the script contains no URL");
+    const csp = widgetCsp(ORIGIN);
+    const d = Object.fromEntries(csp.split("; ").map((x) => [x.split(" ")[0], x.split(" ").slice(1)]));
+    assert.deepEqual(d["connect-src"], [ORIGIN]);
+    for (const k of ["default-src", "img-src", "font-src", "media-src", "frame-src", "object-src", "base-uri", "form-action"]) assert.deepEqual(d[k], ["'none'"], k);
+    assert.deepEqual(Object.keys(d).sort(), ["base-uri", "connect-src", "default-src", "font-src", "form-action", "frame-src", "img-src", "media-src", "object-src", "script-src", "style-src"]);
+    for (const k of ["script-src", "style-src"]) assert.ok(d[k].length === 1 && /^'sha256-[A-Za-z0-9+/=]+'$/.test(d[k][0]), k);
+    // The resource metadata the host enforces says the same.
+    const w = makeWorld();
+    const read = (await w.rpc(CLAUDE, "resources/read", { uri: CARD_WIDGET_URI })).result.contents[0];
+    assert.deepEqual(read._meta.ui.csp, { connectDomains: [ORIGIN], resourceDomains: [], frameDomains: [], baseUriDomains: [] });
+    assert.equal(read.text, html);
+  });
+
+  it("the widget's only network call is a fetch to the redeem URL the server named, and the widget has no other egress", () => {
+    const calls = [...WIDGET_SCRIPT.matchAll(/\bfetch\(/g)].length;
+    assert.equal(calls, 1);
+    for (const banned of ["WebSocket", "EventSource", "XMLHttpRequest", "sendBeacon", "importScripts", "Worker(", "window.open", "createElement(\"script\")", "createElement(\"iframe\")", "createElement(\"img\")", "createElement(\"link\")", "createElement(\"a\")"]) {
+      assert.ok(!WIDGET_SCRIPT.includes(banned), banned);
+    }
+  });
+});
+
+// ------------------------------------------------------------------ the Telegram path is unchanged
+
+describe("in-chat card: the Telegram link path is byte-for-byte what it was before this branch", () => {
+  const golden = JSON.parse(readFileSync(new URL("./telegram-transcript.golden.json", import.meta.url), "utf8")) as { both: unknown; telegram: unknown };
+  const base = { TELEGRAM_BOT_TOKEN: ENV.TELEGRAM_BOT_TOKEN, ECHO_VAULT_APPROVER_TELEGRAM_ID: ENV.ECHO_VAULT_APPROVER_TELEGRAM_ID, ECHO_VAULT_PUBLIC_URL: ORIGIN };
+
+  it("golden transcript was captured on main and holds the whole flow, without the typed value", () => {
+    const text = JSON.stringify(golden);
+    assert.ok(!text.includes(TRANSCRIPT_SECRET));
+    for (const key of ["request", "telegram", "page_get", "status_pending", "page_post", "page_after", "status_done", "entry_list", "stored_entries", "stored_cards", "stored_ledger"]) {
+      assert.ok(key in (golden.both as object), key);
+    }
+    assert.equal(JSON.stringify(golden.both), JSON.stringify(golden.telegram), "main ignores the setting; both transcripts are identical");
+  });
+
+  it("delivery=telegram: requests, responses and stored rows equal the golden transcript", async () => {
+    const got = await runTelegramFlow({ ...base, ECHO_VAULT_CARD_DELIVERY: "telegram" });
+    assert.equal(JSON.stringify(got), JSON.stringify(golden.telegram));
+  });
+
+  it("a host without UI support (delivery unset = both, the card tools called as plain tools): equal to the golden transcript", async () => {
+    const got = await runTelegramFlow({ ...base });
+    assert.equal(JSON.stringify(got), JSON.stringify(golden.both));
+  });
+
+  it("an unknown setting value behaves as both, so it is the same transcript too", async () => {
+    assert.equal(JSON.stringify(await runTelegramFlow({ ...base, ECHO_VAULT_CARD_DELIVERY: "carrier-pigeon" })), JSON.stringify(golden.both));
+  });
+
+  it("the transcript harness itself would catch a change (sanity: chat delivery differs)", async () => {
+    const got = await runTelegramFlow({ ...base, ECHO_VAULT_CARD_DELIVERY: "chat" }).catch(() => "threw");
+    assert.notEqual(JSON.stringify(got), JSON.stringify(golden.both));
   });
 });
 

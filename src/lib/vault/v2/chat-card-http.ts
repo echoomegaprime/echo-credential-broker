@@ -21,7 +21,7 @@
  * the origin, is the guard; hosts' widget origins are per-host and per-
  * conversation).
  *
- * Responses are fixed codes and metadata (entry label, fingerprint, length).
+ * Responses are fixed codes and identity metadata (entry label, time). Nothing derived from the typed value.
  * Never a value, never the capability, never the verifier. They are written
  * with JSON.stringify directly: nothing here is a secret, and the redaction
  * layer could corrupt a hex fingerprint that happens to match a pattern.
@@ -95,23 +95,14 @@ function publicResult(r: ChatCardRedeemResult): Record<string, unknown> {
   }
   if (r.cancelled) return { ok: true, cancelled: true };
   const e = r.entry;
+  // Label and time only: nothing derived from the typed value (no fingerprint, hash, length, cookie counts).
   return {
     ok: true,
     reentry: r.reentry === true,
+    saved_at: r.saved_at ?? null,
     entry: e
-      ? {
-          id: e.id,
-          site: e.site,
-          account: e.account,
-          purpose: e.purpose,
-          label: e.label,
-          kind: e.kind,
-          is_default: e.is_default,
-          fingerprint: e.fingerprint,
-          secret_length: e.secret_length,
-        }
+      ? { id: e.id, site: e.site, account: e.account, purpose: e.purpose, label: e.label, kind: e.kind, is_default: e.is_default }
       : null,
-    ...(r.cookies ? { cookies: r.cookies } : {}),
   };
 }
 
