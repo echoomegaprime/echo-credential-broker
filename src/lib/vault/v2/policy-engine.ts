@@ -36,6 +36,7 @@
  *     audit.read / verify   → audit.read       vault.list/metadata  → vault.read
  *     vault.entry.use.read  → vault.read       vault.entry.use.write → vault.write
  *     vault.card.request    → vault.write      <provider>.api.read  → <provider>.read
+ *     vault.card.open       → vault.write
  *     vault.entry.transfer  → vault.write
  *     deploy.production     → deploy.write     email.send           → email.write
  *   Grantable scopes are oauth-server.ts SUPPORTED_SCOPES; a capability whose
@@ -148,6 +149,9 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   // Only messages the operator a single-use card link; nothing is stored
   // unless the human opens it and types the secret (max 5 pending per client).
   "vault.card.request": { tier: 1, access: "write" },
+  // The in-chat card widget opens a card its own client requested: mints a single-use,
+  // verifier-bound capability that can complete that one card and nothing else (chat-card.ts).
+  "vault.card.open": { tier: 1, access: "write" },
   // Tier 2 — hard to undo or public: human approval
   "github.repo.transfer": { tier: 2, access: "write" },
   "github.pr.merge": { tier: 2, access: "write" },

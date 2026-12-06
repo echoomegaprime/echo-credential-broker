@@ -8,6 +8,7 @@
 import { redactValue, safeJson, sanitizeError } from "./redaction.ts";
 import { INVARIANT } from "./types.ts";
 import type { ClientIdentity } from "./v2/contracts.ts";
+import { CARD_WIDGET_LISTING, CARD_WIDGET_URI, readCardWidget, UI_EXTENSION_ID } from "./v2/chat-card-widget.ts";
 import { dispatchTool, listTools, type GatewayDeps } from "./v2/gateway.ts";
 
 interface JsonRpcRequest {
@@ -24,7 +25,8 @@ const INSTRUCTIONS =
   `${INVARIANT} There is no tool that returns a secret. ` +
   "Tier 0 tools read; tier 1 tools make reversible writes; tier 2 tools return `approval_required` with an approval_id — " +
   "the owner approves on Telegram, then you call the same tool again with the same arguments plus approval_id. " +
-  "To use a site credential, call entry_list then entry_use; if no entry exists, call entry_request_card and the owner types the secret on a private page.";
+  "To use a site credential, call entry_list then entry_use; if no entry exists, call entry_request_card and the owner types the secret in a card in the chat or on a private page. " +
+  "When the owner asks you to add a key or login, call entry_add_card. You never receive the value: poll entry_card_status.";
 
 function rpcError(id: string | number | null, code: number, message: string) {
   return { jsonrpc: "2.0", id, error: { code, message } };
@@ -55,19 +57,31 @@ export async function handleMcpRequest(body: unknown, identity: ClientIdentity, 
           result: {
             protocolVersion,
             serverInfo: MCP_SERVER_INFO,
-            capabilities: { tools: {} },
+            // MCP Apps: the in-chat entry card is a ui:// resource. A host that does not render it ignores
+            // the extension and the tools behave as plain tools (the Telegram link still works).
+            capabilities: { tools: {}, resources: {}, extensions: { [UI_EXTENSION_ID]: {} } },
             instructions: INSTRUCTIONS,
           },
         };
       }
       case "tools/list":
         return { jsonrpc: "2.0", id, result: { tools: listTools() } };
+      case "resources/list":
+        return { jsonrpc: "2.0", id, result: { resources: [CARD_WIDGET_LISTING] } };
+      case "resources/read": {
+        const uri = (req.params as { uri?: unknown } | undefined)?.uri;
+        if (uri !== CARD_WIDGET_URI) return rpcError(id, -32002, "resource_not_found");
+        return { jsonrpc: "2.0", id, result: { contents: [readCardWidget(deps.env ?? process.env)] } };
+      }
       case "ping":
         return { jsonrpc: "2.0", id, result: {} };
       case "tools/call": {
         const params = (req.params ?? {}) as { name?: unknown; arguments?: unknown };
         const name = typeof params.name === "string" ? params.name : "";
-        const payload = redactValue(await dispatchTool(identity, name, params.arguments ?? {}, deps));
+        const full = redactValue(await dispatchTool(identity, name, params.arguments ?? {}, deps));
+        // `ui_meta` (the in-chat card capability) goes to the widget in the result `_meta` and nowhere else:
+        // never into `content` (the text a model reads) or `structuredContent`.
+        const { ui_meta: uiMeta, ...payload } = full as typeof full & { ui_meta?: Record<string, unknown> };
         return {
           jsonrpc: "2.0",
           id,
@@ -75,6 +89,7 @@ export async function handleMcpRequest(body: unknown, identity: ClientIdentity, 
             content: [{ type: "text", text: safeJson(payload) }],
             isError: payload.ok === false,
             structuredContent: payload,
+            ...(uiMeta ? { _meta: uiMeta } : {}),
           },
         };
       }

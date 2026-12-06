@@ -17,6 +17,7 @@ import { Route as CardTokenRouteImport } from './routes/card/$token'
 import { Route as ConsoleIndexRouteImport } from './routes/console/index'
 import { Route as ConsoleSplatRouteImport } from './routes/console/$'
 import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known/oauth-protected-resource/$'
+import { Route as ApiCardRedeemRouteImport } from './routes/api/card/redeem'
 import { Route as ApiImportBeginRouteImport } from './routes/api/import/begin'
 import { Route as ApiImportFinishRouteImport } from './routes/api/import/finish'
 import { Route as ApiImportSubmitRouteImport } from './routes/api/import/submit'
@@ -73,6 +74,11 @@ const DotwellKnownOauthProtectedResourceSplatRoute =
     path: '/$',
     getParentRoute: () => DotwellKnownOauthProtectedResourceRoute,
   } as any)
+const ApiCardRedeemRoute = ApiCardRedeemRouteImport.update({
+  id: '/api/card/redeem',
+  path: '/api/card/redeem',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiImportBeginRoute = ApiImportBeginRouteImport.update({
   id: '/api/import/begin',
   path: '/api/import/begin',
@@ -144,6 +150,7 @@ export interface FileRoutesByFullPath {
   '/console/$': typeof ConsoleSplatRoute
   '/console/': typeof ConsoleIndexRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/api/card/redeem': typeof ApiCardRedeemRoute
   '/api/import/begin': typeof ApiImportBeginRoute
   '/api/import/finish': typeof ApiImportFinishRoute
   '/api/import/submit': typeof ApiImportSubmitRoute
@@ -166,6 +173,7 @@ export interface FileRoutesByTo {
   '/console/$': typeof ConsoleSplatRoute
   '/console': typeof ConsoleIndexRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/api/card/redeem': typeof ApiCardRedeemRoute
   '/api/import/begin': typeof ApiImportBeginRoute
   '/api/import/finish': typeof ApiImportFinishRoute
   '/api/import/submit': typeof ApiImportSubmitRoute
@@ -189,6 +197,7 @@ export interface FileRoutesById {
   '/console/$': typeof ConsoleSplatRoute
   '/console/': typeof ConsoleIndexRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/api/card/redeem': typeof ApiCardRedeemRoute
   '/api/import/begin': typeof ApiImportBeginRoute
   '/api/import/finish': typeof ApiImportFinishRoute
   '/api/import/submit': typeof ApiImportSubmitRoute
@@ -213,6 +222,7 @@ export interface FileRouteTypes {
     | '/console/$'
     | '/console/'
     | '/.well-known/oauth-protected-resource/$'
+    | '/api/card/redeem'
     | '/api/import/begin'
     | '/api/import/finish'
     | '/api/import/submit'
@@ -235,6 +245,7 @@ export interface FileRouteTypes {
     | '/console/$'
     | '/console'
     | '/.well-known/oauth-protected-resource/$'
+    | '/api/card/redeem'
     | '/api/import/begin'
     | '/api/import/finish'
     | '/api/import/submit'
@@ -257,6 +268,7 @@ export interface FileRouteTypes {
     | '/console/$'
     | '/console/'
     | '/.well-known/oauth-protected-resource/$'
+    | '/api/card/redeem'
     | '/api/import/begin'
     | '/api/import/finish'
     | '/api/import/submit'
@@ -279,6 +291,7 @@ export interface RootRouteChildren {
   CardTokenRoute: typeof CardTokenRoute
   ConsoleSplatRoute: typeof ConsoleSplatRoute
   ConsoleIndexRoute: typeof ConsoleIndexRoute
+  ApiCardRedeemRoute: typeof ApiCardRedeemRoute
   ApiImportBeginRoute: typeof ApiImportBeginRoute
   ApiImportFinishRoute: typeof ApiImportFinishRoute
   ApiImportSubmitRoute: typeof ApiImportSubmitRoute
@@ -350,6 +363,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/.well-known/oauth-protected-resource/$'
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceSplatRouteImport
       parentRoute: typeof DotwellKnownOauthProtectedResourceRoute
+    }
+    '/api/card/redeem': {
+      id: '/api/card/redeem'
+      path: '/api/card/redeem'
+      fullPath: '/api/card/redeem'
+      preLoaderRoute: typeof ApiCardRedeemRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/import/begin': {
       id: '/api/import/begin'
@@ -463,6 +483,7 @@ const rootRouteChildren: RootRouteChildren = {
   CardTokenRoute: CardTokenRoute,
   ConsoleSplatRoute: ConsoleSplatRoute,
   ConsoleIndexRoute: ConsoleIndexRoute,
+  ApiCardRedeemRoute: ApiCardRedeemRoute,
   ApiImportBeginRoute: ApiImportBeginRoute,
   ApiImportFinishRoute: ApiImportFinishRoute,
   ApiImportSubmitRoute: ApiImportSubmitRoute,

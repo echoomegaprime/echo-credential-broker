@@ -32,7 +32,7 @@ Scopes are `<namespace>.<read|write>`: `github.*`, `cloudflare.*`, `openai.*`, `
 A site can have several accounts (for example `github.com — echoomegaprime` and `github.com — bmcii1976`). Each is an **entry**: metadata in the database, the secret only in the canonical vault.
 
 1. An agent that needs a credential calls `entry_request_card`. It gets a `card_id`, nothing else.
-2. The owner gets a single-use link on Telegram (30 minutes), opens it and types the secret. It goes straight to the vault.
+2. The owner gets a single-use link on Telegram (30 minutes), opens it and types the secret. It goes straight to the vault. In a chat app that supports MCP Apps the same card also appears inside the chat (`entry_request_card` / `entry_add_card`), and the value goes from the widget to the vault, never through the model. See [docs/IN-CHAT-CARD.md](docs/IN-CHAT-CARD.md).
 3. The agent calls `entry_use` with `{site, account, method, url_path, task}`. The broker makes one HTTPS request to that entry's own site (the site or `api.<site>`), injects the secret, and returns the status and a redacted body.
    - First read-only use of an entry by a client at a given host and path: one Telegram approval, remembered as a **narrow grant** scoped to that entry, host and path (and anything under it). Later GET/HEAD to that host at that path or under it run without a prompt, until the grant expires (`ECHO_VAULT_GRANT_TTL_MS`, default 24 h) or its uses run out (`ECHO_VAULT_GRANT_MAX_USES`, default 500). A sibling path, a different host, an expired or spent grant each prompt again. Revoke with `revokeEntryGrant(client_id, entry_id)` or the `admin_revoke_grant` tool.
    - Any other method: approved per request, every time; it never consults or creates a grant.
@@ -99,6 +99,8 @@ The stdio process is trusted as far as the OS user who started it. Its scopes co
 | `ECHO_VAULT_PUBLIC_URL` | OAuth, cards | Public https origin of this server |
 | `TELEGRAM_BOT_TOKEN` | approvals, cards | Bot that messages the owner |
 | `ECHO_VAULT_APPROVER_TELEGRAM_ID` | approvals, cards | The owner's numeric Telegram user id |
+| `ECHO_VAULT_CARD_DELIVERY` | optional | `both` (default), `chat` (no Telegram message) or `telegram` (no in-chat card) |
+| `ECHO_VAULT_CARD_WIDGET_ORIGINS` | optional | Comma list of origins allowed to submit the in-chat card (`https://*.suffix`, `null`); default any https origin |
 | `ECHO_VAULT_APPROVAL_HMAC_KEY` | approvals | ≥ 32 chars; signs the Approve / Deny buttons |
 | `ECHO_VAULT_TELEGRAM_WEBHOOK_SECRET` | approvals | Secret Telegram echoes on every webhook call |
 | `ECHO_VAULT_LEDGER_HMAC_KEY` | recommended | ≥ 32 chars; set before the first ledger row |

@@ -1661,6 +1661,25 @@ export interface CardReceipt {
   card_id: string;
   status: "pending";
   expires_at: string;
+  /**
+   * Present ONLY when delivery is "chat" (no Telegram message). In "both" and "telegram" the receipt is exactly
+   * what it was before the in-chat card existed, so the Telegram flow's results are unchanged.
+   */
+  delivery?: "chat";
+}
+
+/**
+ * Where a card is offered to the owner (ECHO_VAULT_CARD_DELIVERY).
+ *   both      the Telegram link AND the in-chat card (default; nothing regresses)
+ *   chat      only the in-chat card; no Telegram message is sent
+ *   telegram  only the Telegram link; the in-chat card refuses to open
+ * Any other value falls back to "both".
+ */
+export type CardDelivery = "both" | "chat" | "telegram";
+
+export function cardDelivery(env: NodeJS.ProcessEnv = process.env): CardDelivery {
+  const v = env.ECHO_VAULT_CARD_DELIVERY?.trim().toLowerCase();
+  return v === "chat" || v === "telegram" ? v : "both";
 }
 
 /**
@@ -1704,8 +1723,9 @@ export async function requestCard(input: RequestCardInput, deps: CardsDeps = {})
   }
 
   // Fail closed before anything is stored or sent.
+  const delivery = cardDelivery(c.env);
   const base = cardBaseUrl(c.env);
-  if (!deps.notify && !defaults.notify && !approverTelegramId(c.env)) {
+  if (delivery !== "chat" && !deps.notify && !defaults.notify && !approverTelegramId(c.env)) {
     throw new CardError("approver_not_configured", "Operator is not configured");
   }
   if ((await c.cards.countOpen(client.client_id, c.nowIso)) >= MAX_PENDING_CARDS_PER_CLIENT) {
@@ -1739,7 +1759,8 @@ export async function requestCard(input: RequestCardInput, deps: CardsDeps = {})
   }
 
   try {
-    await c.notify({ card: { ...card }, url: `${base}/card/${token}`, fetch: c.fetch, env: c.env });
+    // "chat" delivery sends no Telegram message: the URL token is never delivered, so the link form is unusable.
+    if (delivery !== "chat") await c.notify({ card: { ...card }, url: `${base}/card/${token}`, fetch: c.fetch, env: c.env });
   } catch (err) {
     // Never leave a usable card behind when the operator was not reached.
     await c.cards.expire(card.id).catch(() => undefined);
@@ -1770,8 +1791,11 @@ export async function requestCard(input: RequestCardInput, deps: CardsDeps = {})
     kind,
     reentry: card.is_reentry,
     expires_at: card.expires_at,
+    ...(delivery === "chat" ? { delivery } : {}),
   });
-  return { card_id: card.id, status: "pending", expires_at: card.expires_at };
+  return delivery === "chat"
+    ? { card_id: card.id, status: "pending", expires_at: card.expires_at, delivery }
+    : { card_id: card.id, status: "pending", expires_at: card.expires_at };
 }
 
 function cardExpired(card: CardRecord, nowMs: number): boolean {
@@ -1923,7 +1947,37 @@ export type CardSubmitResult =
  */
 export async function submitCard(token: string, submission: CardSubmission, deps: CardsDeps = {}): Promise<CardSubmitResult> {
   const c = ctx(deps);
-  const card = await findCardByToken(c, token);
+  return submitResolvedCard(c, await findCardByToken(c, token), submission, "link");
+}
+
+/**
+ * SERVER-INTERNAL (chat-card.ts): the same submission path as the card link, for a card whose
+ * in-chat capability (single-use, verifier-bound) the caller has ALREADY verified. Nothing
+ * else may call this: it trusts `cardId` because the capability check happened first.
+ */
+export async function submitCardForChat(cardId: string, submission: CardSubmission, deps: CardsDeps = {}): Promise<CardSubmitResult> {
+  const c = ctx(deps);
+  const card = CARD_ID_PATTERN.test(cardId) ? await c.cards.get(cardId) : null;
+  return submitResolvedCard(c, card, submission, "chat");
+}
+
+/** SERVER-INTERNAL seam for chat-card.ts: the clock, stores and ledger sink cards.ts itself uses. */
+export function cardContext(deps: CardsDeps = {}): { cards: CardStore; nowMs: number; nowIso: string; env: NodeJS.ProcessEnv } {
+  const c = ctx(deps);
+  return { cards: c.cards, nowMs: c.nowMs, nowIso: c.nowIso, env: c.env };
+}
+
+/** Pending, unexpired state of a loaded card, as a CardView (null when it cannot be completed). */
+export function pendingCardView(card: CardRecord | null, nowMs: number): CardView | null {
+  return card && cardState(card, nowMs) === "pending" ? cardView(card) : null;
+}
+
+async function submitResolvedCard(
+  c: Ctx,
+  card: CardRecord | null,
+  submission: CardSubmission,
+  via: "link" | "chat",
+): Promise<CardSubmitResult> {
   const state = cardState(card, c.nowMs);
   if (state !== "pending" || !card) {
     if (card && state === "expired" && card.status !== "expired") await c.cards.expire(card.id).catch(() => undefined);
@@ -2077,6 +2131,7 @@ export async function submitCard(token: string, submission: CardSubmission, deps
       decision: "escalate",
       tier: 2,
       result: "ok",
+      ...(via === "chat" ? { task: "in-chat card" } : {}),
     },
     false,
   );
@@ -2086,6 +2141,7 @@ export async function submitCard(token: string, submission: CardSubmission, deps
     client_id: card.client_id,
     site: entry.site,
     reentry: target !== null,
+    ...(via === "chat" ? { via } : {}),
   });
   return cookieCounts
     ? { ok: true, entry: publicEntry(entry), reentry: target !== null, cookies: cookieCounts }

@@ -116,6 +116,8 @@ import {
   type EntryKind,
   type EntryMetadata,
 } from "./cards.ts";
+import { CHAT_CARD_META_KEY, openChatCard, type ChatCardDeps } from "./chat-card.ts";
+import { CARD_WIDGET_URI } from "./chat-card-widget.ts";
 import type { CapabilityRequest, ClientIdentity, LedgerEntryInput, PolicyDecision } from "./contracts.ts";
 import { buildDigest, DigestError, formatDigest, resolveDigestWindow, sendDigest, type DigestDeps } from "./digest.ts";
 import { getDefaultEntryGrantStore, listEntryGrants, revokeEntryGrant, type EntryGrantStore } from "./entry-grants.ts";
@@ -189,10 +191,16 @@ export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /**
+   * MCP Apps (io.modelcontextprotocol/ui): `ui.resourceUri` binds the tool to a `ui://` card widget, and
+   * `ui.visibility: ["app"]` hides the tool from the model (only the widget may call it). A host that does
+   * not render MCP Apps ignores `_meta` and the tool behaves as a plain tool.
+   */
+  _meta?: { ui: { resourceUri: string; visibility?: ("model" | "app")[] } };
 }
 
 export type GatewayResult =
-  | { ok: true; data: unknown }
+  | { ok: true; data: unknown; ui_meta?: Record<string, unknown> }
   | ({ ok: false; error: string; detail?: string } & Record<string, unknown>);
 
 /** Everything is optional: production passes nothing. Tests inject in-memory stores and fakes. */
@@ -214,6 +222,8 @@ export interface GatewayDeps {
   github?: GithubAppDeps;
   /** Entries + cards wiring. */
   cards?: CardsDeps;
+  /** In-chat card capabilities (chat-card.ts). Default: the SQL store. */
+  caps?: ChatCardDeps["caps"];
   grants?: EntryGrantStore;
   /**
    * TEST injection point for entry_use site requests. When absent (production)
@@ -465,7 +475,8 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "entry_request_card",
     description:
-      "Ask the owner to type a credential you do not have (or re-enter one that stopped working). The owner gets a single-use link on Telegram; you get only a card_id. Poll entry_card_status. Tier 1, scope vault.write. kind \"cookie\" asks for a browser session: the owner pastes that account's cookies for the site (several accounts per site are separate entries).",
+      "Ask the owner to type a credential you do not have (or re-enter one that stopped working). The owner can type it in a card shown right in the chat (when the chat app supports MCP Apps) and/or on a single-use Telegram link (ECHO_VAULT_CARD_DELIVERY); either way you get only a card_id and never the value. Poll entry_card_status. Tier 1, scope vault.write. kind \"cookie\" asks for a browser session: the owner pastes that account's cookies for the site (several accounts per site are separate entries).",
+    _meta: { ui: { resourceUri: CARD_WIDGET_URI } },
     inputSchema: schema(
       {
         site: { type: "string", description: "Domain, e.g. github.com." },
@@ -477,6 +488,36 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
       },
       ["site", "kind", "reason"],
     ),
+  },
+  {
+    name: "entry_add_card",
+    description:
+      "Use when the owner asks you in chat to add a key or login (\"add a key for site X\"): shows the owner an entry card in the chat so they can type or paste it there. Same as entry_request_card (the owner types the value; you get only a card_id and never the value) but `reason` is optional. Tier 1, scope vault.write.",
+    inputSchema: schema(
+      {
+        site: { type: "string", description: "Domain, e.g. github.com." },
+        account: { type: "string", description: "Username or email, if known." },
+        purpose: { type: "string", description: "Short tag, e.g. personal." },
+        kind: { type: "string", enum: ENTRY_KINDS },
+        reason: { type: "string", description: "Optional note shown to the owner.", maxLength: 300 },
+        entry_id: { type: "string", description: "Replace the secret of this existing entry instead of adding one." },
+      },
+      ["site", "kind"],
+    ),
+    _meta: { ui: { resourceUri: CARD_WIDGET_URI } },
+  },
+  {
+    name: "entry_card_open",
+    description:
+      "APP-ONLY (called by the in-chat card widget, never by the model): opens a card you requested and returns its non-secret facts. The widget's single-use capability is delivered in the result `_meta`, not here. Tier 1, scope vault.write.",
+    inputSchema: schema(
+      {
+        card_id: { type: "string" },
+        challenge: { type: "string", description: "base64url(sha256(verifier)), 43 characters; the widget keeps the verifier." },
+      },
+      ["card_id", "challenge"],
+    ),
+    _meta: { ui: { resourceUri: CARD_WIDGET_URI, visibility: ["app"] } },
   },
   {
     name: "entry_card_status",
@@ -966,6 +1007,43 @@ function agentEntryView(e: EntryMetadata): Record<string, unknown> {
   };
   if (e.reentry_reason) out.reentry_reason = e.reentry_reason;
   return out;
+}
+
+/** Shared by entry_request_card and entry_add_card: one request path, one ledger row, the same non-secret result. */
+function cardRequestPlan(a: Record<string, unknown>, env: Env, reason: string): Plan {
+  const site = reqStr(a, "site");
+  const account = optStr(a, "account");
+  const purpose = optStr(a, "purpose");
+  const kind = reqStr(a, "kind") as EntryKind;
+  const entryId = optStr(a, "entry_id");
+  return {
+    capability: "vault.card.request",
+    resource: clip(`entry:${sanitizeDisplayText(site, 253) || "?"}/${account ? sanitizeDisplayText(account, 200) : "*"}`, MAX_RESOURCE),
+    params: { site, account, purpose, kind, reason, entry_id: entryId },
+    summary: `Ask the owner to enter a ${kind} for ${clip(site, 80)}${account ? ` (${clip(account, 80)})` : ""}: ${clip(reason, 200)}`,
+    run: async () => {
+      try {
+        // The gateway writes the one ledger row for this call.
+        const receipt = await requestCard(
+          { client: env.identity, site, account, purpose, kind, reason, entry_id: entryId },
+          { ...env.deps.cards, ledger: async () => undefined },
+        );
+        // "both" and "telegram" return exactly the text this tool returned before the in-chat card existed.
+        const next =
+          receipt.delivery === "chat"
+            ? "The owner can type it in the card shown in the chat. Poll entry_card_status; when it is completed, use the entry with entry_use. You never receive the value."
+            : "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.";
+        return {
+          result: {
+            ok: true,
+            data: { ...receipt, next },
+          },
+        };
+      } catch (err) {
+        return { result: entryFailure(err) };
+      }
+    },
+  };
 }
 
 function entryFailure(err: unknown): GatewayResult {
@@ -2105,32 +2183,26 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
       },
     };
   },
-  entry_request_card: (a, env) => {
-    const site = reqStr(a, "site");
-    const account = optStr(a, "account");
-    const purpose = optStr(a, "purpose");
-    const kind = reqStr(a, "kind") as EntryKind;
-    const reason = reqStr(a, "reason");
-    const entryId = optStr(a, "entry_id");
+  entry_request_card: (a, env) => cardRequestPlan(a, env, reqStr(a, "reason")),
+  entry_add_card: (a, env) => cardRequestPlan(a, env, optStr(a, "reason") ?? "The owner asked to add this credential in chat."),
+  entry_card_open: (a, env) => {
+    const cardId = reqStr(a, "card_id");
+    const challenge = reqStr(a, "challenge");
     return {
-      capability: "vault.card.request",
-      resource: clip(`entry:${sanitizeDisplayText(site, 253) || "?"}/${account ? sanitizeDisplayText(account, 200) : "*"}`, MAX_RESOURCE),
-      params: { site, account, purpose, kind, reason, entry_id: entryId },
-      summary: `Ask the owner to enter a ${kind} for ${clip(site, 80)}${account ? ` (${clip(account, 80)})` : ""}: ${clip(reason, 200)}`,
+      capability: "vault.card.open",
+      resource: clip(`card:${sanitizeDisplayText(cardId, 64) || "?"}`, MAX_RESOURCE),
+      params: { card_id: cardId },
+      summary: "Open an in-chat credential card",
       run: async () => {
         try {
-          // The gateway writes the one ledger row for this call.
-          const receipt = await requestCard(
-            { client: env.identity, site, account, purpose, kind, reason, entry_id: entryId },
-            { ...env.deps.cards, ledger: async () => undefined },
-          );
+          const opened = await openChatCard({ client: env.identity, card_id: cardId, challenge }, { ...env.deps.cards, caps: env.deps.caps });
+          // The capability is NOT in `data` (that becomes the tool's text content, which a model may read):
+          // it rides in `ui_meta`, which mcp.ts moves to the result `_meta`.
           return {
             result: {
               ok: true,
-              data: {
-                ...receipt,
-                next: "The owner received a single-use link. Poll entry_card_status; when it is completed, use the entry with entry_use.",
-              },
+              data: { ...opened.view },
+              ui_meta: { [CHAT_CARD_META_KEY]: { cap: opened.cap, redeem_url: opened.redeem_url, cap_expires_at: opened.cap_expires_at } },
             },
           };
         } catch (err) {
@@ -2627,6 +2699,11 @@ function tier3Plan(capability: string, a: Record<string, unknown>): Plan {
     run: async () => ({ result: { ok: false, error: "tier3_human_only" } }),
   };
 }
+
+/** Tools the MCP Apps spec hides from the model (`visibility: ["app"]`). Transports with no widget refuse them. */
+export const APP_ONLY_TOOLS: ReadonlySet<string> = new Set(
+  TOOL_DEFINITIONS.filter((t) => t._meta?.ui.visibility?.length === 1 && t._meta.ui.visibility[0] === "app").map((t) => t.name),
+);
 
 const DEFINITIONS_BY_NAME: ReadonlyMap<string, ToolDefinition> = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
 
