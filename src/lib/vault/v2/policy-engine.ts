@@ -181,9 +181,8 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   "cloudflare.api.write": { tier: 2, access: "write" },
   "openai.api.write": { tier: 2, access: "write" },
   "xai.api.write": { tier: 2, access: "write" },
-  // Any non-GET eBay call (item/offer/publish/withdraw/policy): tier 2, approved
-  // per request, every time. There is deliberately NO capped/batch grant here —
-  // a narrow expiring grant for bulk listing is an owner decision, not a default.
+  // Reserve tier 2 for the owner. The gateway currently denies writes,
+  // and the service bridge cannot approve them.
   "ebay.api.write": { tier: 2, access: "write" },
   // Minting a seller-OAuth authorize URL (single-use state bound to the client):
   // tier 2, so only an owner-approved request can start a consent flow.

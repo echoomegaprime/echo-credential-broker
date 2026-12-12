@@ -18,10 +18,18 @@ create table if not exists vault_ebay_oauth_state (
   state_hash  text primary key check (state_hash ~ '^[0-9a-f]{64}$'),
   environment text not null check (environment in ('sandbox', 'production')),
   client_id   text not null check (char_length(client_id) between 1 and 200),
-  created_at  bigint not null,
-  expires_at  bigint not null,
-  consumed_at bigint
+  binding_hash text not null check (binding_hash ~ '^[0-9a-f]{64}$'),
+  created_at  bigint not null check (created_at >= 0),
+  expires_at  bigint not null check (expires_at > created_at and expires_at - created_at <= 600000),
+  consumed_at bigint check (consumed_at >= created_at and consumed_at < expires_at)
 );
 
 create index if not exists vault_ebay_oauth_state_expires_idx
   on vault_ebay_oauth_state (expires_at);
+
+-- One shared fixed-window counter across broker workers. No caller identifiers.
+create table if not exists vault_ebay_callback_window (
+  singleton boolean primary key check (singleton),
+  bucket bigint not null,
+  attempts integer not null check (attempts between 1 and 60)
+);

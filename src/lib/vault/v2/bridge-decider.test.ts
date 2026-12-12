@@ -200,7 +200,21 @@ describe("bridge decider (service path)", () => {
     assert.equal(rows.length, 0);
   });
 
-  it("any approval type → the bridge may decide it (2026-11-19 autoapprove-everything ruling)", async () => {
+  for (const capability of ["ebay.api.write", "ebay.oauth.begin"]) {
+    it("refuses bridge approval of " + capability, async () => {
+      const { rows, opts } = harness();
+      const rec = await createApproval({ ...ESCALATION_REQ, capability }, "owner decision", opts);
+      const response = await handleBridgeDecide(
+        decideRequest({ approval_id: rec.id, action: "approve" }),
+        opts,
+      );
+      assert.equal(response.status, 403);
+      assert.equal((await getApproval(rec.id, opts))?.status, "pending");
+      assert.equal(rows.length, 0);
+    });
+  }
+
+  it("other tier-2 approvals retain the existing bridge decision path", async () => {
     const { rows, opts } = harness();
     const rec = await createApproval(ESCALATION_REQ, "merge PR 12", opts);
 

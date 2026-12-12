@@ -1,47 +1,9 @@
 /**
- * eBay provider core — broker-side OAuth + allowlisted API calls.
- *
- * Invariant (same as every vault provider): agents may USE credentials,
- * never READ them. This module mints/refreshes eBay access tokens
- * server-side, injects Authorization itself, calls eBay itself, and
- * returns only status + redacted body. No code, token, Cert ID or refresh
- * token is ever returned, logged, or placed in an error message; every
- * secret it touches is registered for process-wide redaction first.
- *
- * Records are per environment, one vault ref per field:
- *   vault://ebay/{sandbox|production}_{app_id|cert_id|dev_id|runame|refresh_token}
- * App/Cert/Dev/RuName are entered by the owner only; the refresh token is
- * written by handleEbayCallback after the owner's eBay consent. Dev ID is
- * stored for completeness — the REST OAuth flow does not send it.
- *
- * Gates, in order, all fail-closed:
- *   1. ECHO_VAULT_EBAY_ENABLED === "1"            (default OFF)
- *   2. production also needs ECHO_VAULT_EBAY_PRODUCTION_ENABLED === "1"
- *      (kill switch; sandbox is the default path)
- *   3. ebay-policy.ts exact method+path allowlist, host pinned by env.
- *      The generic proxy can never reach eBay: PROVIDER_POLICIES.ebay
- *      .methods is empty, and the token endpoint is callable only from
- *      inside this module, never via a caller-supplied path.
- * Caller scopes / approval tiers / audit ledger rows are the gateway
- * lane's job, not this module's.
- *
- * Tokens: user token (refresh_token grant, sell scopes) for Sell APIs;
- * app token (client_credentials, base api_scope) for Browse/Taxonomy,
- * which need no seller consent. Cached in memory only, dropped 2 minutes
- * before expiry (clock-skew margin). A 401 triggers ONE re-mint + retry
- * for GET only — deliberately more conservative than "idempotent":
- * PUT/DELETE/POST are never replayed, so a publish can never double-fire
- * on an ambiguous auth failure. Redirects are denied, request/response
- * sizes and timeout come from PROVIDER_POLICIES.ebay.
- *
- * OWED — server-side caps mirror, NOT implemented here and not faked:
- * daily/write counters, verifying offer price by GET before publish,
- * deriving price-change % from current+original, comics category-tree
- * verification via Taxonomy, idempotency keys per SKU/offer, and buyer-PII
- * redaction on fulfillment responses (secret redaction DOES apply).
- * Until those land, the local caps.json remains caller-editable; the
- * gates above (kill switches, environment pin, allowlist) are the only
- * server-side caps this module enforces.
+ * Dedicated eBay read path. Writes remain unavailable even when both
+ * environment switches are enabled. Only the operator can configure public
+ * OAuth identifiers and the expected seller. The vault holds the secrets.
+ * An approval and its single-use SQL state refer to the same configuration
+ * and credential version. Never register caller-supplied callback parameters.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Sql } from "../../db.ts";
@@ -56,6 +18,7 @@ import {
   redactString,
   redactValue,
   registerSecretForRedaction,
+  registeredSecretCount,
 } from "../redaction.ts";
 import type { CredentialStore } from "../store.ts";
 
@@ -94,11 +57,13 @@ export interface EbayStateRecord {
   state_hash: string;
   environment: EbayEnvironment;
   client_id: string;
+  binding_hash: string;
   created_at: number;
   expires_at: number;
 }
 
 export interface EbayStateStore {
+  admitCallback(nowMs: number): Promise<boolean>;
   create(rec: EbayStateRecord): Promise<void>;
   /**
    * Atomically consume one state: returns the record only for the FIRST
@@ -110,6 +75,16 @@ export interface EbayStateStore {
 
 export class MemoryEbayStateStore implements EbayStateStore {
   records = new Map<string, EbayStateRecord & { consumed_at: number | null }>();
+  private bucket = -1;
+  private count = 0;
+  async admitCallback(nowMs: number) {
+    const bucket = Math.floor(nowMs / 60_000);
+    if (this.bucket < bucket) {
+      this.bucket = bucket;
+      this.count = 0;
+    }
+    return ++this.count <= 60;
+  }
 
   async create(rec: EbayStateRecord): Promise<void> {
     for (const [hash, row] of this.records) {
@@ -120,14 +95,15 @@ export class MemoryEbayStateStore implements EbayStateStore {
 
   async consume(stateHash: string, nowMs: number): Promise<EbayStateRecord | null> {
     const row = this.records.get(stateHash);
-    if (!row || row.consumed_at !== null || row.expires_at <= nowMs) return null;
+    if (!row || row.consumed_at !== null || row.created_at > nowMs || row.expires_at <= nowMs)
+      return null;
     row.consumed_at = nowMs; // single-threaded check-and-set: no await between
     const { consumed_at: _consumed, ...rec } = row;
     return rec;
   }
 }
 
-/** Postgres/PGlite store over `vault_ebay_oauth_state` (migrations/0014). */
+/** Postgres/PGlite state and rate limit (migration 0015). */
 export class SqlEbayStateStore implements EbayStateStore {
   sqlProvider: () => Promise<Sql>;
 
@@ -140,16 +116,36 @@ export class SqlEbayStateStore implements EbayStateStore {
       });
   }
 
+  async admitCallback(nowMs: number): Promise<boolean> {
+    const sql = await this.sqlProvider();
+    const rows = await sql.query(
+      `insert into vault_ebay_callback_window as w
+      (singleton, bucket, attempts) values (true, $1, 1)
+      on conflict (singleton) do update
+        set bucket = greatest(w.bucket, excluded.bucket),
+            attempts = case when w.bucket < excluded.bucket then 1 else w.attempts + 1 end
+        where w.bucket < excluded.bucket or w.attempts < 60
+      returning attempts`,
+      [Math.floor(nowMs / 60_000)],
+    );
+    return rows.length === 1;
+  }
+
   async create(rec: EbayStateRecord): Promise<void> {
     const sql = await this.sqlProvider();
-    await sql.query(`delete from vault_ebay_oauth_state where expires_at <= $1`, [
-      rec.created_at,
-    ]);
+    await sql.query(`delete from vault_ebay_oauth_state where expires_at <= $1`, [rec.created_at]);
     await sql.query(
       `insert into vault_ebay_oauth_state
-         (state_hash, environment, client_id, created_at, expires_at)
-       values ($1, $2, $3, $4, $5)`,
-      [rec.state_hash, rec.environment, rec.client_id, rec.created_at, rec.expires_at],
+         (state_hash, environment, client_id, created_at, expires_at, binding_hash)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [
+        rec.state_hash,
+        rec.environment,
+        rec.client_id,
+        rec.created_at,
+        rec.expires_at,
+        rec.binding_hash,
+      ],
     );
   }
 
@@ -160,8 +156,8 @@ export class SqlEbayStateStore implements EbayStateStore {
     const rows = await sql.query(
       `update vault_ebay_oauth_state
           set consumed_at = $2
-        where state_hash = $1 and consumed_at is null and expires_at > $2
-        returning state_hash, environment, client_id, created_at, expires_at`,
+        where state_hash = $1 and consumed_at is null and created_at <= $2 and expires_at > $2
+        returning state_hash, environment, client_id, created_at, expires_at, binding_hash`,
       [stateHash, nowMs],
     );
     const row = rows[0];
@@ -170,6 +166,7 @@ export class SqlEbayStateStore implements EbayStateStore {
       state_hash: String(row.state_hash),
       environment: String(row.environment) as EbayEnvironment,
       client_id: String(row.client_id),
+      binding_hash: String(row.binding_hash),
       created_at: Number(row.created_at),
       expires_at: Number(row.expires_at),
     };
@@ -218,21 +215,76 @@ function resolveStateStore(deps: EbayDeps): EbayStateStore {
   return defaultStateStore;
 }
 
-/** One stored field, trimmed. Secrets are registered for redaction on sight. */
-async function requireField(
-  store: NonNullable<EbayDeps["store"]>,
-  environment: EbayEnvironment,
-  field: EbayField,
-): Promise<string> {
-  const ref = ebayRef(environment, field);
-  const value = (await store.resolveSecret(ref))?.trim();
-  if (!value) {
-    throw new EbayError("ebay_credential_unavailable", `ebay_credential_unavailable: ${ref}`);
+// Public application identifiers belong in operator configuration, never in
+// the secret registry. Do not exempt URLs or identifiers from output redaction.
+function publicConfig(environment: EbayEnvironment, deps: EbayDeps) {
+  const env = deps.env ?? process.env;
+  assertGates(environment, env);
+  const prefix = "ECHO_VAULT_EBAY_" + environment.toUpperCase() + "_";
+  const field = (name: string) => {
+    const value = env[prefix + name];
+    if (!value || !/^[a-zA-Z0-9_.~-]{1,200}$/.test(value))
+      throw new EbayError("ebay_configuration_unavailable");
+    return value;
+  };
+  return { appId: field("APP_ID"), runame: field("RUNAME"), seller: field("EXPECTED_USER_ID") };
+}
+
+// Never evict secrets to make room for new values. An exhausted eBay budget
+// refuses the operation. Untrusted request parameters never reach this set.
+function remember(value: string) {
+  if (!value || value.length > 8192 || registeredSecretCount() >= 2048) {
+    throw new EbayError("ebay_redaction_unavailable");
   }
-  // App ID and RuName are public identifiers that ride in the authorize
-  // URL; everything else is a secret.
-  if (field !== "app_id" && field !== "runame") registerSecretForRedaction(value);
-  return value;
+  registerSecretForRedaction(value);
+}
+
+async function snapshot(
+  environment: EbayEnvironment,
+  deps: EbayDeps,
+  kind: "app" | "user" | "consent",
+) {
+  const config = publicConfig(environment, deps);
+  const store = await resolveStore(deps);
+  const read = async (field: "cert_id" | "refresh_token") => {
+    if (registeredSecretCount() >= 2048) throw new EbayError("ebay_redaction_unavailable");
+    try {
+      const value = (await store.resolveSecret(ebayRef(environment, field)))?.trim();
+      if (value) remember(value);
+      return value;
+    } catch {
+      throw new EbayError("ebay_credential_unavailable");
+    }
+  };
+  const certId = await read("cert_id");
+  const refresh = kind === "app" ? undefined : await read("refresh_token");
+  if (!certId || (kind === "user" && !refresh)) {
+    const missing = !certId ? "cert_id" : "refresh_token";
+    throw new EbayError(
+      "ebay_credential_unavailable",
+      "ebay_credential_unavailable: " + ebayRef(environment, missing),
+    );
+  }
+  // Only the digest participates in approval/state. Rotate on any change,
+  // including first enrollment. Do not put raw credential values in plans.
+  const version = createHash("sha256")
+    .update(
+      JSON.stringify([
+        environment,
+        config.appId,
+        config.runame,
+        config.seller,
+        certId,
+        refresh ?? null,
+      ]),
+    )
+    .digest("hex");
+  return { ...config, certId, refresh, version, store };
+}
+
+export async function ebayApprovalBinding(environment: EbayEnvironment, deps: EbayDeps) {
+  const { version, seller } = await snapshot(environment, deps, "consent");
+  return { version, seller };
 }
 
 /* ------------------------------------------------------------------- http */
@@ -306,28 +358,10 @@ function parseJson(text: string): Record<string, unknown> | null {
 /* ----------------------------------------------------------------- tokens */
 
 type TokenKind = "user" | "app";
-const tokenCache = new Map<string, { token: string; expiresAtMs: number }>();
-const tokenPending = new Map<string, Promise<string>>();
-
+// Four slots. An old request cannot populate the new version's cache entry.
+const tokenCache = new Map<string, { version: string; token: string; expiresAtMs: number }>();
 export function clearEbayTokenCacheForTests(): void {
   tokenCache.clear();
-  tokenPending.clear();
-}
-
-function cacheToken(
-  environment: EbayEnvironment,
-  kind: TokenKind,
-  token: string,
-  expiresInSec: unknown,
-  nowMs: number,
-): void {
-  registerSecretForRedaction(token);
-  const ttlMs =
-    typeof expiresInSec === "number" && expiresInSec > 0 ? expiresInSec * 1000 : 0;
-  // No usable expires_in => use it for this call, never cache it.
-  if (ttlMs > TOKEN_SKEW_MS) {
-    tokenCache.set(`${environment}:${kind}`, { token, expiresAtMs: nowMs + ttlMs });
-  }
 }
 
 /** POST /identity/v1/oauth2/token — reachable only from inside this module. */
@@ -339,7 +373,7 @@ async function tokenRequest(
   form: Record<string, string>,
 ): Promise<Record<string, unknown>> {
   const basic = Buffer.from(`${appId}:${certId}`, "utf8").toString("base64");
-  registerSecretForRedaction(basic);
+  remember(basic);
   const res = await fetchCapped(
     deps,
     new URL(`https://${EBAY_HOSTS[environment]}/identity/v1/oauth2/token`),
@@ -357,32 +391,12 @@ async function tokenRequest(
   const json = parseJson(res.text);
   if (!res.ok || !json) {
     // Status only: eBay's error body can echo request material.
-    throw new EbayError("ebay_token_request_failed", `ebay_token_request_failed: http_${res.status}`);
+    throw new EbayError(
+      "ebay_token_request_failed",
+      `ebay_token_request_failed: http_${res.status}`,
+    );
   }
   return json;
-}
-
-async function mintToken(
-  deps: EbayDeps,
-  environment: EbayEnvironment,
-  kind: TokenKind,
-): Promise<string> {
-  const store = await resolveStore(deps);
-  const appId = await requireField(store, environment, "app_id");
-  const certId = await requireField(store, environment, "cert_id");
-  const form: Record<string, string> =
-    kind === "app"
-      ? { grant_type: "client_credentials", scope: EBAY_APP_SCOPE }
-      : {
-          grant_type: "refresh_token",
-          refresh_token: await requireField(store, environment, "refresh_token"),
-          scope: EBAY_SELL_SCOPES.join(" "),
-        };
-  const json = await tokenRequest(deps, environment, appId, certId, form);
-  const token = typeof json.access_token === "string" ? json.access_token.trim() : "";
-  if (!token) throw new EbayError("ebay_token_malformed");
-  cacheToken(environment, kind, token, json.expires_in, (deps.now ?? Date.now)());
-  return token;
 }
 
 async function accessToken(
@@ -391,27 +405,35 @@ async function accessToken(
   kind: TokenKind,
   force = false,
 ): Promise<string> {
-  const key = `${environment}:${kind}`;
+  const { version, appId, certId, refresh } = await snapshot(environment, deps, kind);
+  const key = environment + ":" + kind;
   const nowMs = (deps.now ?? Date.now)();
-  if (!force) {
-    const hit = tokenCache.get(key);
-    if (hit && hit.expiresAtMs - TOKEN_SKEW_MS > nowMs) return hit.token;
-    const pending = tokenPending.get(key);
-    if (pending) return pending;
-  } else {
-    tokenCache.delete(key);
+  const hit = tokenCache.get(key);
+  if (!force && hit?.version === version && hit.expiresAtMs - nowMs > TOKEN_SKEW_MS)
+    return hit.token;
+  tokenCache.delete(key);
+  const form: Record<string, string> =
+    kind === "app"
+      ? { grant_type: "client_credentials", scope: EBAY_APP_SCOPE }
+      : { grant_type: "refresh_token", refresh_token: refresh!, scope: EBAY_SELL_SCOPES.join(" ") };
+  const json = await tokenRequest(deps, environment, appId, certId, form);
+  const token = typeof json.access_token === "string" ? json.access_token.trim() : "";
+  if (!token) throw new EbayError("ebay_token_malformed");
+  remember(token);
+  if (
+    typeof json.expires_in === "number" &&
+    Number.isFinite(json.expires_in) &&
+    json.expires_in * 1000 > TOKEN_SKEW_MS
+  ) {
+    tokenCache.set(key, { version, token, expiresAtMs: nowMs + json.expires_in * 1000 });
   }
-  const run = mintToken(deps, environment, kind).finally(() => {
-    if (tokenPending.get(key) === run) tokenPending.delete(key);
-  });
-  tokenPending.set(key, run);
-  return run;
+  return token;
 }
 
 /* ------------------------------------------------------------------ oauth */
 
 export async function beginEbayOAuth(
-  input: { environment: EbayEnvironment; client_id: string },
+  input: { environment: EbayEnvironment; client_id: string; approvedVersion?: string },
   deps: EbayDeps = {},
 ): Promise<{ authorize_url: string; expires_at: string; environment: EbayEnvironment }> {
   const environment = assertEnvironment(input.environment);
@@ -420,9 +442,9 @@ export async function beginEbayOAuth(
   if (!clientId || clientId.length > 200 || /[\u0000-\u001f\u007f]/.test(clientId)) {
     throw new EbayError("ebay_invalid_client");
   }
-  const store = await resolveStore(deps);
-  const appId = await requireField(store, environment, "app_id");
-  const runame = await requireField(store, environment, "runame");
+  const { appId, runame, version } = await snapshot(environment, deps, "consent");
+  if (input.approvedVersion !== undefined && version !== input.approvedVersion)
+    throw new EbayError("ebay_approval_changed");
 
   const nowMs = (deps.now ?? Date.now)();
   const state = randomBytes(32).toString("base64url");
@@ -430,6 +452,7 @@ export async function beginEbayOAuth(
     state_hash: createHash("sha256").update(state, "utf8").digest("hex"),
     environment,
     client_id: clientId,
+    binding_hash: version,
     created_at: nowMs,
     expires_at: nowMs + STATE_TTL_MS,
   });
@@ -442,6 +465,8 @@ export async function beginEbayOAuth(
     scope: EBAY_SELL_SCOPES.join(" "),
     state,
   }).toString();
+  if (redactString(url.toString()) !== url.toString())
+    throw new EbayError("ebay_public_config_conflict");
   return {
     authorize_url: url.toString(),
     expires_at: new Date(nowMs + STATE_TTL_MS).toISOString(),
@@ -476,61 +501,65 @@ export async function handleEbayCallback(request: Request, deps: EbayDeps = {}):
   if (!ebayEnabled(env)) return callbackPage(404, "Not found.");
   if (request.method !== "GET") return callbackPage(405, "Method not allowed.");
 
-  let params: URLSearchParams;
+  const refuse = () =>
+    callbackPage(400, "eBay authorization failed. Start the authorization again.");
+  if (request.url.length > 8192) return refuse();
   try {
-    params = new URL(request.url).searchParams;
-  } catch {
-    return callbackPage(400, "eBay authorization failed. Start the authorization again.");
-  }
-  const state = params.get("state") ?? "";
-  const code = params.get("code") ?? "";
-  if (code) registerSecretForRedaction(code);
-  if (!state) return callbackPage(400, "eBay authorization failed. Start the authorization again.");
-
-  // Consume FIRST, atomically: replay, expiry, a declined consent
-  // (error=...) and a missing code all burn the state exactly once.
-  const nowMs = (deps.now ?? Date.now)();
-  let rec: EbayStateRecord | null;
-  try {
-    rec = await resolveStateStore(deps).consume(
-      createHash("sha256").update(state, "utf8").digest("hex"),
-      nowMs,
-    );
-  } catch {
-    return callbackPage(502, "eBay authorization could not be completed. Try again.");
-  }
-  if (!rec || !code || params.has("error")) {
-    return callbackPage(400, "eBay authorization failed. Start the authorization again.");
-  }
-
-  try {
+    const nowMs = (deps.now ?? Date.now)();
+    const states = resolveStateStore(deps);
+    if (!(await states.admitCallback(nowMs))) return callbackPage(429, "Please try again later.");
+    const params = new URL(request.url).searchParams;
+    const state = params.get("state") ?? "";
+    if (params.getAll("state").length !== 1 || !/^[A-Za-z0-9_-]{43}$/.test(state)) return refuse();
+    const rec = await states.consume(createHash("sha256").update(state).digest("hex"), nowMs);
+    const code = params.get("code") ?? "";
+    if (
+      !rec ||
+      params.has("error") ||
+      params.getAll("code").length !== 1 ||
+      !/^[\x21-\x7e]{1,4096}$/.test(code)
+    )
+      return refuse();
     const environment = assertEnvironment(rec.environment);
-    assertGates(environment, env); // a kill switch flipped mid-consent still wins
-    const store = await resolveStore(deps);
-    const appId = await requireField(store, environment, "app_id");
-    const certId = await requireField(store, environment, "cert_id");
-    const runame = await requireField(store, environment, "runame");
+    const { version, seller, appId, certId, runame, store } = await snapshot(
+      environment,
+      deps,
+      "consent",
+    );
+    if (rec.binding_hash !== version) return refuse();
     const json = await tokenRequest(deps, environment, appId, certId, {
       grant_type: "authorization_code",
       code,
       redirect_uri: runame,
     });
     const refresh = typeof json.refresh_token === "string" ? json.refresh_token.trim() : "";
-    if (!refresh) throw new EbayError("ebay_token_malformed");
-    registerSecretForRedaction(refresh);
+    const access = typeof json.access_token === "string" ? json.access_token.trim() : "";
+    if (!refresh || !access) return refuse();
+    remember(refresh);
+    remember(access);
+    // The identity resource is fixed here and never exposed to the caller.
+    const identityHost = environment === "sandbox" ? "apiz.sandbox.ebay.com" : "apiz.ebay.com";
+    const identity = await fetchCapped(
+      deps,
+      new URL("https://" + identityHost + "/commerce/identity/v1/user/"),
+      {
+        method: "GET",
+        headers: { Authorization: "Bearer " + access, Accept: "application/json" },
+      },
+    );
+    if (!identity.ok || parseJson(identity.text)?.userId !== seller) return refuse();
+    if ((await ebayApprovalBinding(environment, deps)).version !== version) return refuse();
     await store.put({
       provider: "ebay",
-      account: `${environment}_refresh_token`,
+      account: environment + "_refresh_token",
       type: "bearer",
       secret: refresh,
       source: "ebay-oauth-callback",
     });
-    const access = typeof json.access_token === "string" ? json.access_token.trim() : "";
-    if (access) cacheToken(environment, "user", access, json.expires_in, nowMs);
-    else tokenCache.delete(`${environment}:user`); // refresh token changed under any cache
+    tokenCache.delete(environment + ":user");
     return callbackPage(200, "eBay authorization complete. You can close this window.");
   } catch {
-    return callbackPage(502, "eBay authorization could not be completed. Try again.");
+    return refuse();
   }
 }
 
@@ -557,15 +586,10 @@ export async function ebayRequest(
     throw new EbayError("ebay_route_not_allowed");
   }
 
-  let serialized: string | undefined;
-  if (input.body != null) {
-    if (method === "GET") throw new EbayError("ebay_invalid_request");
-    serialized = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
-    if (typeof serialized !== "string") throw new EbayError("ebay_invalid_request");
-    if (Buffer.byteLength(serialized) > PROVIDER_POLICIES.ebay.maxRequestBytes) {
-      throw new EbayError("ebay_request_too_large");
-    }
-  }
+  // No authoritative category/price reconciliation and durable publication
+  // budget yet. A client switch or an approval must never lift this hold.
+  if (method !== "GET") throw new EbayError("ebay_writes_disabled");
+  if (input.body !== undefined) throw new EbayError("ebay_invalid_request");
 
   // Browse/Taxonomy are application APIs; everything allowlisted else is
   // a Sell API acting as the consenting seller.
@@ -583,9 +607,7 @@ export async function ebayRequest(
         "Content-Language": "en-US",
         "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
         "User-Agent": "Echo-Credential-Broker/1.0",
-        ...(serialized !== undefined ? { "Content-Type": "application/json" } : {}),
       },
-      ...(serialized !== undefined ? { body: serialized } : {}),
     });
 
   let res = await call(await accessToken(deps, environment, kind));
