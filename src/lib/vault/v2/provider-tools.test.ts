@@ -38,14 +38,15 @@ import { lookupCapability, requiredScope } from "./policy-engine.ts";
 // ---------------------------------------------------------------------------
 
 /** Obviously fake, built from parts so no scanner mistakes them for real keys. */
-const SECRETS: Record<ProviderId, string> = {
+type ProxyProviderId = Exclude<ProviderId, "ebay">; // eBay is never generic-proxy reachable
+const SECRETS: Record<ProxyProviderId, string> = {
   github: ["ghp", "TESTONLYproviderTools0000000000000001"].join("_"),
   cloudflare: ["cfat", "TESTONLYproviderTools", "0000000000000002"].join("_"),
   openai: ["sk", "TESTONLYproviderTools0000000000000003"].join("-"),
   xai: ["xai", "TESTONLYproviderTools0000000000000004"].join("-"),
   stripe: ["sk", "test", "TESTONLYproviderTools0000000000005"].join("_"),
 };
-const REFS: Record<ProviderId, string> = {
+const REFS: Record<ProxyProviderId, string> = {
   github: "vault://github/echoomegaprime",
   cloudflare: "vault://cloudflare/global_api_key",
   openai: "vault://openai/api_key",
@@ -155,9 +156,9 @@ function assertClean(label: string, value: unknown, opts: { stacks?: boolean } =
 // World
 // ---------------------------------------------------------------------------
 
-async function makeWorld(opts: { seed?: ProviderId[] } = {}) {
+async function makeWorld(opts: { seed?: ProxyProviderId[] } = {}) {
   const store = new CredentialStore(new FakeVaultBackend());
-  for (const p of opts.seed ?? (Object.keys(SECRETS) as ProviderId[])) {
+  for (const p of opts.seed ?? (Object.keys(SECRETS) as ProxyProviderId[])) {
     const account = REFS[p].split("/").pop() as string;
     const type: CredentialType = p === "github" ? "pat" : "api_key";
     await store.put({ provider: p, account, type, secret: SECRETS[p], source: "test:provider-tools" });
@@ -231,7 +232,7 @@ function last<T>(items: T[]): T {
 
 interface Spec {
   tool: string;
-  provider: ProviderId;
+  provider: ProxyProviderId;
   args: Record<string, unknown>;
   capability: string;
   resource: string;
@@ -872,24 +873,24 @@ describe("generic proxy (credential_use / provider_request)", () => {
   const PROXIES: Array<{ tool: string; shape: (provider: string, method: string, path: string, body?: unknown) => Record<string, unknown> }> = [
     {
       tool: "credential_use",
-      shape: (p, method, path, body) => ({ credential_ref: REFS[p as ProviderId], provider: p, operation: method, resource: path, ...(body === undefined ? {} : { body }) }),
+      shape: (p, method, path, body) => ({ credential_ref: REFS[p as ProxyProviderId], provider: p, operation: method, resource: path, ...(body === undefined ? {} : { body }) }),
     },
     {
       tool: "provider_request",
-      shape: (p, method, path, body) => ({ credential_ref: REFS[p as ProviderId], provider: p, method, path, ...(body === undefined ? {} : { body }) }),
+      shape: (p, method, path, body) => ({ credential_ref: REFS[p as ProxyProviderId], provider: p, method, path, ...(body === undefined ? {} : { body }) }),
     },
   ];
 
   for (const { tool, shape } of PROXIES) {
     it(`${tool}: every provider's GET goes to that provider's host with its own credential`, async () => {
-      const paths: Record<ProviderId, string> = {
+      const paths: Record<ProxyProviderId, string> = {
         github: "/user",
         cloudflare: "/client/v4/zones?per_page=1",
         openai: "/v1/models",
         xai: "/v1/models",
         stripe: "/v1/balance",
       };
-      for (const p of Object.keys(paths) as ProviderId[]) {
+      for (const p of Object.keys(paths) as ProxyProviderId[]) {
         const w = await makeWorld();
         provider.calls.length = 0;
         provider.json(200, { ok: true });

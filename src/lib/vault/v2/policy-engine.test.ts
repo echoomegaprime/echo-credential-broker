@@ -162,6 +162,41 @@ describe("policy engine: scopes", () => {
   });
 });
 
+describe("policy engine: eBay capabilities", () => {
+  it("read is tier 0 ebay.read; write and oauth-begin are tier 2 ebay.write, no grant tier", () => {
+    assert.equal(requiredScope("ebay.api.read"), "ebay.read");
+    assert.equal(requiredScope("ebay.api.write"), "ebay.write");
+    assert.equal(requiredScope("ebay.oauth.begin"), "ebay.write");
+
+    const read = evaluatePolicy(
+      req("ebay.api.read", "ebay:sandbox:/sell/inventory/v1/inventory_item", {}, client(["ebay.read"])),
+      [],
+    );
+    assert.deepEqual([read.decision, read.tier], ["allow", 0]);
+
+    for (const cap of ["ebay.api.write", "ebay.oauth.begin"]) {
+      const d = evaluatePolicy(req(cap, "ebay:sandbox:/sell/inventory/v1/offer", {}, client(["ebay.write"])), []);
+      assert.deepEqual([d.decision, d.tier, d.reason], ["escalate", 2, "approval_required"], cap);
+    }
+  });
+
+  it("no eBay scope, no eBay: read does not imply write and write does not imply read", () => {
+    // ALL_SCOPES deliberately holds neither eBay scope — registering the
+    // capabilities granted nobody anything.
+    for (const cap of ["ebay.api.read", "ebay.api.write", "ebay.oauth.begin"]) {
+      assert.equal(evaluatePolicy(req(cap, "ebay:sandbox:/x"), []).reason, "missing_scope", cap);
+    }
+    assert.equal(
+      evaluatePolicy(req("ebay.api.write", "ebay:sandbox:/x", {}, client(["ebay.read"])), []).reason,
+      "missing_scope",
+    );
+    assert.equal(
+      evaluatePolicy(req("ebay.api.read", "ebay:sandbox:/x", {}, client(["ebay.write"])), []).reason,
+      "missing_scope",
+    );
+  });
+});
+
 describe("policy engine: per-client rules", () => {
   it("a rule can raise a tier", () => {
     const rules: PolicyRule[] = [

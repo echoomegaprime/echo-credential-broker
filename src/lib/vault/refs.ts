@@ -6,6 +6,7 @@ const PROVIDERS = new Set<ProviderId>([
   "openai",
   "stripe",
   "xai",
+  "ebay",
 ]);
 
 const REF_RE = /^vault:\/\/([a-z0-9-]+)\/([a-zA-Z0-9._-]+)$/;
