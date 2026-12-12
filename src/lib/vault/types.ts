@@ -6,7 +6,8 @@ export type ProviderId =
   | "cloudflare"
   | "openai"
   | "stripe"
-  | "xai";
+  | "xai"
+  | "ebay";
 
 export type CredentialType =
   | "pat"

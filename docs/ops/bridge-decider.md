@@ -1,18 +1,13 @@
 # Vault v2 ⇄ Lyra consent bridge: the second approval decider
 
-Purpose: let **Lyra's consent bridge** — the service that already relays ECHO-side
-consent prompts to Lyra — decide the two approval kinds that are pure consent
-prompts, without impersonating the owner:
+Lyra's consent bridge decides pending requests under its own service identity.
+The bridge may handle connection, first-use and other eligible escalations.
+The server excludes both `ebay.oauth.begin` and `ebay.api.write` regardless
+of the bridge's automatic approval policy.
 
-- **connection approvals** (`vault.client.authorize`, created by the OAuth
-  `/authorize` flow in bootstrap.ts), and
-- **first-use approvals** (`vault.entry.use.read`, the gateway's one-time
-  per-(client, entry) consent before a first entry read).
-
-The invariant, stated precisely for this channel: **a bridge decision is never
-recorded as the owner.** The owner's path (Telegram callback → per-approval
-HMAC MAC → approver's Telegram id) is untouched and stays the only way to
-decide everything else. A bridge decision is written to the hash-chained audit
+**A bridge decision is never recorded as the owner.** The owner's Telegram
+callback requires the approver ID and a per-approval MAC.
+A bridge decision is written to the hash-chained audit
 ledger — before it takes effect, exactly like an owner decision — under
 `client_id` **`service:lyra-consent-bridge`** with capability
 `vault.approval.decide`, and the approval record's `decided_by` carries the
@@ -46,11 +41,10 @@ and nothing else):
 | ledger unavailable (nothing decided)   | 503    | `ledger_unavailable` — retrying is safe                  |
 | non-POST                               | 405    | `method_not_allowed`                                     |
 
-The endpoint decides **only** the two approval kinds above. It cannot create
-or list approvals, read or write entries, or touch secrets — an approval id
-for anything else (every tier-2 escalation, `vault.entry.inject`, …) is
-refused `out_of_scope` and remains for the owner, still decidable by the
-owner afterwards.
+The endpoint cannot create or list approvals, read or write entries, or
+touch secrets. An eBay consent or write decision returns `out_of_scope`.
+Earlier service decisions cannot be consumed as owner approval for either
+capability. The broker also independently blocks all eBay mutations.
 
 ## Authentication and origin
 

@@ -40,8 +40,9 @@
  *     vault.entry.transfer  → vault.write
  *     deploy.production     → deploy.write     email.send           → email.write
  *   Grantable scopes are oauth-server.ts SUPPORTED_SCOPES; a capability whose
- *   scope is not in that list (deploy.*, email.*, payment.*) cannot be reached
- *   by any client until the scope is added there.
+ *   scope is not in that list (deploy.*, email.*, payment.*, and ebay.* until
+ *   the owner decides) cannot be reached by any client until the scope is
+ *   added there AND granted — registering a capability grants nothing.
  *   No scope implies another (github.write does NOT imply github.read) and
  *   there are no wildcard scopes. The scope is required for tier 2 as well, so
  *   a client that was never granted write access cannot page the approver.
@@ -142,6 +143,12 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   "openai.api.read": { tier: 0, access: "read" },
   "stripe.api.read": { tier: 0, access: "read" },
   "xai.api.read": { tier: 0, access: "read" },
+  // eBay (ebay.ts / gateway ebay_request): GET on the fail-closed allowlist in
+  // ../ebay-policy.ts only. NOT the generic proxy — that never reaches eBay.
+  // ebay.read/ebay.write are not in oauth-server.ts SUPPORTED_SCOPES yet and no
+  // client holds them, so this is unreachable until the owner adds + grants them;
+  // the core also refuses unless ECHO_VAULT_EBAY_ENABLED=1.
+  "ebay.api.read": { tier: 0, access: "read" },
   // Tier 1 — reversible writes in scope
   "github.branch.create": { tier: 1, access: "write" },
   "github.contents.write": { tier: 1, access: "write", resolveTier: contentsWriteTier },
@@ -174,6 +181,12 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   "cloudflare.api.write": { tier: 2, access: "write" },
   "openai.api.write": { tier: 2, access: "write" },
   "xai.api.write": { tier: 2, access: "write" },
+  // Reserve tier 2 for the owner. The gateway currently denies writes,
+  // and the service bridge cannot approve them.
+  "ebay.api.write": { tier: 2, access: "write" },
+  // Minting a seller-OAuth authorize URL (single-use state bound to the client):
+  // tier 2, so only an owner-approved request can start a consent flow.
+  "ebay.oauth.begin": { tier: 2, access: "write" },
   // Tier 3 — never by an agent
   "vault.secret.reveal": { tier: 3, access: "write" },
   "vault.policy.write": { tier: 3, access: "write" },

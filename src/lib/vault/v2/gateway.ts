@@ -33,7 +33,15 @@
  *   (`payment.stripe.write`, tier 3: refused). There is no tier-1 carve-out
  *   inside the proxy: reversible writes have their own tools
  *   (github_create_branch, github_create_or_update_file, github_create_draft_pr)
- *   whose handlers validate what is written.
+ *   whose handlers validate what is written. eBay is NEVER reachable through
+ *   this proxy (proxyPlan refuses it by name, and it is absent from the proxy's
+ *   provider enum): it needs server-side OAuth mint/refresh, so it has its own
+ *   tools (`ebay_request`, `ebay_oauth_begin`, ebay.ts) over the fail-closed
+ *   allowlist in ../ebay-policy.ts, checked in the plan before policy runs.
+ *   GET uses ebay.api.read. A single offer preview uses ebay.api.write
+ *   and always refuses execution. ebay.oauth.begin requires direct owner
+ *   approval. The environment switches default off and both client scopes
+ *   remain outside the supported scope list.
  *
  *   Entry use (`entry_use`): one HTTPS request to the entry's own site with
  *   the secret injected server-side. GET/HEAD → `vault.entry.use.read`
@@ -71,6 +79,7 @@ import { createHash } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { useCredential, type BrokerContext } from "../broker.ts";
+import { ebayRequestAllowed, type EbayEnvironment } from "../ebay-policy.ts";
 import { log } from "../log.ts";
 import { isBlockedHost, isPrivateOrLinkLocalIp, normalizeResourcePath, PROVIDER_POLICIES } from "../policy.ts";
 import {
@@ -120,6 +129,7 @@ import { CHAT_CARD_META_KEY, openChatCard, type ChatCardDeps } from "./chat-card
 import { CARD_WIDGET_URI } from "./chat-card-widget.ts";
 import type { CapabilityRequest, ClientIdentity, LedgerEntryInput, PolicyDecision } from "./contracts.ts";
 import { buildDigest, DigestError, formatDigest, resolveDigestWindow, sendDigest, type DigestDeps } from "./digest.ts";
+import { beginEbayOAuth, ebayApprovalBinding, ebayRequest, EbayError, type EbayDeps } from "./ebay.ts";
 import { getDefaultEntryGrantStore, listEntryGrants, revokeEntryGrant, type EntryGrantStore } from "./entry-grants.ts";
 import {
   buildTransferBody,
@@ -244,6 +254,12 @@ export interface GatewayDeps {
   console?: BootstrapDeps;
   /** entry_inject / admin_*_injector wiring (injector registry, ticket store). */
   injector?: InjectorDeps;
+  /**
+   * eBay core wiring (ebay.ts). Any field left out falls back to this gateway's
+   * own store / env / now, so production passes nothing and the core still reads
+   * the broker store and ECHO_VAULT_EBAY_ENABLED from the same environment.
+   */
+  ebay?: EbayDeps;
 }
 
 /** Consent-grant TTL and use cap from the environment (change #1). */
@@ -285,6 +301,7 @@ const CREDENTIAL_REF_PROP = {
 const OWNER_PROP = { type: "string", description: "GitHub owner login." } as const;
 const REPO_PROP = { type: "string", description: "Repository name." } as const;
 const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+/** Generic-proxy providers only. eBay is a ProviderId but deliberately absent (see proxyPlan). */
 const PROVIDERS = ["github", "cloudflare", "openai", "stripe", "xai"] as const;
 const ENTRY_USE_CONTENT_TYPES = ["application/json", "application/x-www-form-urlencoded", "text/plain"] as const;
 
@@ -461,6 +478,31 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
         body: { description: "JSON request body (non-GET only)." },
       },
       ["credential_ref", "provider", "method", "path"],
+    ),
+  },
+  {
+    name: "ebay_request",
+    description:
+      "eBay GET on an explicit Sell Inventory/Account, Browse or Taxonomy route. DISABLED by default. Requires ECHO_VAULT_EBAY_ENABLED=1, plus a separate production switch. A single fixed-price offer POST returns a blocked preview only. No mutations, no batch/capped grant.",
+    inputSchema: schema(
+      {
+        environment: { type: "string", enum: ["sandbox", "production"], description: "eBay environment; credentials and hosts are separate per environment." },
+        method: { type: "string", enum: HTTP_METHODS },
+        path: { type: "string", description: "Allowlisted path (and query) on that environment's eBay API host, starting with /. No absolute URLs, no caller headers." },
+        body: { description: "JSON request body (non-GET only)." },
+      },
+      ["environment", "method", "path"],
+    ),
+  },
+  {
+    name: "ebay_oauth_begin",
+    description:
+      "Begin eBay seller OAuth for one environment: returns an authorize URL for the OWNER to open (single-use, expiring state bound to that environment and to your authenticated client — client_id is never an argument). The callback exchanges the code server-side and stores the refresh token in the vault; you never see a code or token. DISABLED by default: refuses unless ECHO_VAULT_EBAY_ENABLED=1, and production has a further gate. Tier 2, scope ebay.write: returns `approval_required` first.",
+    inputSchema: schema(
+      {
+        environment: { type: "string", enum: ["sandbox", "production"], description: "eBay environment to consent in." },
+      },
+      ["environment"],
     ),
   },
   {
@@ -824,6 +866,7 @@ interface Plan {
   params: Record<string, unknown>;
   /** One line for the owner's phone. */
   summary: string;
+  bindOwner?: () => Promise<{ version: string; seller: string }>;
   task?: string;
   /** Read-only entry use: needs the owner's consent, scoped to (client, entry, host, path). */
   consentEntryId?: string;
@@ -1063,6 +1106,13 @@ function proxyPlan(
   keys: { method: "operation" | "method"; path: "resource" | "path" },
 ): Plan {
   const providerRaw = reqStr(a, "provider");
+  // eBay must never ride the generic single-secret proxy, whatever the provider
+  // registry grows to include: its OAuth mint/refresh, per-environment records
+  // and allowlist live in ebay.ts behind ebay_request. (The tool schemas' enum
+  // also omits it, so dispatch usually refuses earlier — this is the hard stop.)
+  if (providerRaw.toLowerCase() === "ebay") {
+    throw new ToolInputError("ebay_proxy_forbidden", "eBay is not reachable through the generic proxy; use ebay_request");
+  }
   if (!isProviderId(providerRaw)) throw new ToolInputError("invalid_arguments", "provider: unknown provider");
   const provider: ProviderId = providerRaw;
   const method = reqStr(a, keys.method).toUpperCase();
@@ -1095,6 +1145,139 @@ function proxyPlan(
     params,
     summary: `${method} https://${host}${clip(path, 200)} using ${ref}${bodyText !== undefined ? ` (body ${Buffer.byteLength(bodyText)} bytes)` : ""}`,
     run: async () => fromV1(await useCredential(env.broker, { credential_ref: ref, provider, operation: method, resource: path, body }), ref),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// eBay (ebay_request / ebay_oauth_begin) — core in ebay.ts, allowlist in
+// ../ebay-policy.ts. Listed always; the core refuses when disabled.
+// ---------------------------------------------------------------------------
+
+/** Core deps: explicit eBay wiring wins, else this gateway's store / env / clock. */
+function ebayDeps(env: Env): EbayDeps {
+  const own = env.deps.ebay ?? {};
+  return { ...own, store: own.store ?? env.deps.store, env: own.env ?? env.deps.env, now: own.now ?? env.deps.now };
+}
+
+function ebayEnvironment(a: Record<string, unknown>): EbayEnvironment {
+  const value = reqStr(a, "environment");
+  if (value !== "sandbox" && value !== "production") {
+    throw new ToolInputError("invalid_arguments", "environment: must be sandbox or production");
+  }
+  return value;
+}
+
+/**
+ * An eBay core refusal as a tool failure: the stable code ONLY. The core's
+ * message is not forwarded, so nothing it handled (code, token, credential,
+ * upstream body) can ride an error string back to the caller or the ledger.
+ */
+function ebayFailure(err: unknown): GatewayResult {
+  if (err instanceof EbayError) return { ok: false, error: err.code };
+  return { ok: false, error: "internal_error" };
+}
+
+// Preview only. Never ask the owner to approve an unenforceable operation.
+// v1 has no mutation that accepts query parameters, free-form terms, or batches.
+function ebayOfferPreview(input:unknown) {
+  const invalid = ():never=>{throw new ToolInputError("invalid_arguments","A single, bounded USD offer is required");};
+  const fields = (value:unknown, keys:string[]):Record<string,unknown>=>{
+    if(!isRecord(value) || Object.keys(value).length!==keys.length ||
+       !keys.every(k=>Object.hasOwn(value,k))) return invalid();
+    return value;
+  };
+  const id=(v:unknown)=>typeof v==="string" && /^[0-9]{1,24}$/.test(v) ? v : invalid();
+  const b=fields(input,["sku","marketplaceId","format","availableQuantity","categoryId","pricingSummary","listingPolicies"]);
+  const price=fields(fields(b.pricingSummary,["price"]).price,["value","currency"]);
+  const policies=fields(b.listingPolicies,["fulfillmentPolicyId","paymentPolicyId","returnPolicyId"]);
+  if (b.marketplaceId!=="EBAY_US" || b.format!=="FIXED_PRICE" ||
+      typeof b.sku!=="string" || !/^[a-zA-Z0-9_-]{1,50}$/.test(b.sku) ||
+      b.availableQuantity!==1 || price.currency!=="USD" || typeof price.value!=="string" ||
+      !/^(0|[1-9]\d{0,2})\.\d{2}$/.test(price.value)) return invalid();
+  const cents=Number(price.value.replace(".",""));
+  if(cents<1 || cents>50000) return invalid();
+  return {query:{},sku:b.sku,price_usd:price.value,quantity:b.availableQuantity,category:id(b.categoryId),
+    item_count:1,marketplace:b.marketplaceId,format:b.format,policy_terms:{
+      fulfillment:id(policies.fulfillmentPolicyId),payment:id(policies.paymentPolicyId),
+      returns:id(policies.returnPolicyId),verified:false
+    }};
+}
+
+function ebayRequestPlan(a: Record<string, unknown>, env: Env): Plan {
+  const environment = ebayEnvironment(a);
+  const method = reqStr(a, "method").toUpperCase();
+  if (!(HTTP_METHODS as readonly string[]).includes(method)) {
+    throw new ToolInputError("invalid_arguments", "method: unsupported HTTP method");
+  }
+  const rawPath = reqStr(a, "path");
+  // Allowlist FIRST, in the plan: a route the broker will never call is refused
+  // before policy, so it can neither page the owner for approval nor probe
+  // which scopes a client holds. The core re-checks before it builds a URL.
+  if (!ebayRequestAllowed(method, rawPath)) {
+    throw new ToolInputError("ebay_route_not_allowed", "that eBay method/path is not on the broker allowlist");
+  }
+  const path = rawPath;
+  const pathname = path.split("?")[0];
+  if (method === "GET" && a.body !== undefined) {
+    throw new ToolInputError("invalid_arguments", "body is not allowed with GET");
+  }
+  const params: Record<string, unknown> = { environment, method, path };
+  if(method!=="GET") {
+    params.preview=ebayOfferPreview(a.body);
+    params.body_sha256=sha256(JSON.stringify(a.body));
+  }
+
+  return {
+    capability: method === "GET" ? "ebay.api.read" : "ebay.api.write",
+    resource: clip(`ebay:${environment}:${pathname}`, MAX_RESOURCE),
+    params,
+    summary: `${method} eBay ${environment} ${pathname}`,
+    run: async () => {
+      try {
+        const result = await ebayRequest(
+          { environment, method, path },
+          ebayDeps(env),
+        );
+        const audit: Audit = {};
+        if (result.status >= 100 && result.status <= 599) audit.http_status = result.status;
+        // Same rule as the other providers: eBay's 4xx/5xx is a failure for the
+        // caller too, with the core's already-redacted body.
+        if (!result.ok) return { result: providerHttpFailure(result.status, result.json ?? result.text), audit };
+        return { result: { ok: true, data: result }, audit };
+      } catch (err) {
+        return { result: ebayFailure(err) };
+      }
+    },
+  };
+}
+
+function ebayOauthBeginPlan(a: Record<string, unknown>, env: Env): Plan {
+  const environment = ebayEnvironment(a);
+  let approvedVersion: string | undefined;
+  return {
+    capability: "ebay.oauth.begin",
+    resource: `ebay:${environment}:oauth`,
+    bindOwner: async () => {
+      const binding = await ebayApprovalBinding(environment, ebayDeps(env));
+      approvedVersion = binding.version;
+      return binding;
+    },
+    params: { environment },
+    summary: `Begin eBay ${environment} seller OAuth (authorize URL for the owner)`,
+    run: async () => {
+      try {
+        // client_id from the authenticated identity, never from arguments: the
+        // single-use state is bound to the client that was actually approved.
+        if (!approvedVersion) throw new EbayError("ebay_owner_required");
+        const begun = await beginEbayOAuth(
+          { environment, client_id: env.identity.client_id, approvedVersion },
+          ebayDeps(env),
+        );
+        return { result: { ok: true, data: begun } };
+      } catch (err) {
+        return { result: ebayFailure(err) };
+      }
+    },
   };
 }
 
@@ -2165,6 +2348,8 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
   },
   credential_use: (a, env) => proxyPlan(a, env, { method: "operation", path: "resource" }),
   provider_request: (a, env) => proxyPlan(a, env, { method: "method", path: "path" }),
+  ebay_request: ebayRequestPlan,
+  ebay_oauth_begin: ebayOauthBeginPlan,
   entry_list: (a, env) => {
     const site = optStr(a, "site");
     const query = optStr(a, "query");
@@ -2858,6 +3043,30 @@ export async function dispatchTool(
       return finish({ ok: false, error: decision.reason, tier: decision.tier });
     }
 
+    // Bind credentials only after checking scope. A retry must recompute
+    // the actual version before it can consume the owner's decision.
+    if (plan.capability === "ebay.api.write") {
+      const error = "ebay_writes_disabled";
+      await record({ ...row, decision: "deny", result: "denied", error });
+      return finish({
+        ok: false, error, tier: decision.tier, action_performed: false, preview: plan.params.preview,
+      });
+    }
+    if (plan.capability === "ebay.oauth.begin") {
+      try {
+        if (decision.decision !== "escalate" || !plan.bindOwner) {
+          throw new EbayError("ebay_owner_required");
+        }
+        const binding = await plan.bindOwner();
+        plan.params.credential_version = binding.version;
+        plan.params.seller = binding.seller;
+        plan.summary += " · expected seller " + binding.seller;
+      } catch (err) {
+        const error = err instanceof EbayError ? err.code : "ebay_configuration_unavailable";
+        await record({ ...row, decision: "deny", result: "denied", error });
+        return finish({ ok: false, error });
+      }
+    }
     const grants = deps.grants ?? getDefaultEntryGrantStore();
     const nowMs = (deps.now ?? Date.now)();
     // Read-only entry use: a matching narrow grant (this entry, this host, this

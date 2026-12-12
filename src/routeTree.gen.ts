@@ -29,6 +29,7 @@ import { Route as ApiOauthRevokeRouteImport } from './routes/api/oauth/revoke'
 import { Route as ApiOauthTokenRouteImport } from './routes/api/oauth/token'
 import { Route as ApiRestToolRouteImport } from './routes/api/rest/tool'
 import { Route as ApiTelegramWebhookRouteImport } from './routes/api/telegram/webhook'
+import { Route as ApiEbayOauthCallbackRouteImport } from './routes/api/ebay/oauth/callback'
 import { Route as ApiInternalApprovalsDecideRouteImport } from './routes/api/internal/approvals/decide'
 
 const IndexRoute = IndexRouteImport.update({
@@ -134,6 +135,11 @@ const ApiTelegramWebhookRoute = ApiTelegramWebhookRouteImport.update({
   path: '/api/telegram/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiEbayOauthCallbackRoute = ApiEbayOauthCallbackRouteImport.update({
+  id: '/api/ebay/oauth/callback',
+  path: '/api/ebay/oauth/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiInternalApprovalsDecideRoute =
   ApiInternalApprovalsDecideRouteImport.update({
     id: '/api/internal/approvals/decide',
@@ -162,6 +168,7 @@ export interface FileRoutesByFullPath {
   '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
+  '/api/ebay/oauth/callback': typeof ApiEbayOauthCallbackRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
 }
 export interface FileRoutesByTo {
@@ -185,6 +192,7 @@ export interface FileRoutesByTo {
   '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
+  '/api/ebay/oauth/callback': typeof ApiEbayOauthCallbackRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
 }
 export interface FileRoutesById {
@@ -209,6 +217,7 @@ export interface FileRoutesById {
   '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
+  '/api/ebay/oauth/callback': typeof ApiEbayOauthCallbackRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
 }
 export interface FileRouteTypes {
@@ -234,6 +243,7 @@ export interface FileRouteTypes {
     | '/api/oauth/token'
     | '/api/rest/tool'
     | '/api/telegram/webhook'
+    | '/api/ebay/oauth/callback'
     | '/api/internal/approvals/decide'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -257,6 +267,7 @@ export interface FileRouteTypes {
     | '/api/oauth/token'
     | '/api/rest/tool'
     | '/api/telegram/webhook'
+    | '/api/ebay/oauth/callback'
     | '/api/internal/approvals/decide'
   id:
     | '__root__'
@@ -280,6 +291,7 @@ export interface FileRouteTypes {
     | '/api/oauth/token'
     | '/api/rest/tool'
     | '/api/telegram/webhook'
+    | '/api/ebay/oauth/callback'
     | '/api/internal/approvals/decide'
   fileRoutesById: FileRoutesById
 }
@@ -303,6 +315,7 @@ export interface RootRouteChildren {
   ApiOauthTokenRoute: typeof ApiOauthTokenRoute
   ApiRestToolRoute: typeof ApiRestToolRoute
   ApiTelegramWebhookRoute: typeof ApiTelegramWebhookRoute
+  ApiEbayOauthCallbackRoute: typeof ApiEbayOauthCallbackRoute
   ApiInternalApprovalsDecideRoute: typeof ApiInternalApprovalsDecideRoute
 }
 
@@ -448,6 +461,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiTelegramWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/ebay/oauth/callback': {
+      id: '/api/ebay/oauth/callback'
+      path: '/api/ebay/oauth/callback'
+      fullPath: '/api/ebay/oauth/callback'
+      preLoaderRoute: typeof ApiEbayOauthCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/internal/approvals/decide': {
       id: '/api/internal/approvals/decide'
       path: '/api/internal/approvals/decide'
@@ -495,6 +515,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiOauthTokenRoute: ApiOauthTokenRoute,
   ApiRestToolRoute: ApiRestToolRoute,
   ApiTelegramWebhookRoute: ApiTelegramWebhookRoute,
+  ApiEbayOauthCallbackRoute: ApiEbayOauthCallbackRoute,
   ApiInternalApprovalsDecideRoute: ApiInternalApprovalsDecideRoute,
 }
 export const routeTree = rootRouteImport

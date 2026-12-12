@@ -40,14 +40,15 @@ import { lookupCapability } from "./policy-engine.ts";
 // Gate
 // ---------------------------------------------------------------------------
 
-const PROVIDER_FLAGS: Record<ProviderId, string> = {
+type LiveProviderId = Exclude<ProviderId, "ebay">; // eBay has no live generic-provider test
+const PROVIDER_FLAGS: Record<LiveProviderId, string> = {
   github: "ECHO_VAULT_LIVE_GITHUB",
   cloudflare: "ECHO_VAULT_LIVE_CLOUDFLARE",
   openai: "ECHO_VAULT_LIVE_OPENAI",
   xai: "ECHO_VAULT_LIVE_XAI",
   stripe: "ECHO_VAULT_LIVE_STRIPE",
 };
-const DEFAULT_REFS: Record<ProviderId, string> = {
+const DEFAULT_REFS: Record<LiveProviderId, string> = {
   github: "vault://github/echoomegaprime",
   cloudflare: "vault://cloudflare/global_api_key",
   openai: "vault://openai/api_key",
@@ -56,7 +57,7 @@ const DEFAULT_REFS: Record<ProviderId, string> = {
 };
 
 /** `false` = run; a string = skip, with the reason shown in the report. Reads flags only, never a value it would print. */
-function liveSkip(provider: ProviderId, env: NodeJS.ProcessEnv = process.env): false | string {
+function liveSkip(provider: LiveProviderId, env: NodeJS.ProcessEnv = process.env): false | string {
   const flag = PROVIDER_FLAGS[provider];
   if (env.ECHO_VAULT_LIVE_TESTS !== "1") return `set ECHO_VAULT_LIVE_TESTS=1, ECHO_SDK_API_KEY and ${flag}=1 to run against the real ${provider} API`;
   if (!env.ECHO_SDK_API_KEY) return "ECHO_SDK_API_KEY is not set: the vault gate cannot be reached";
@@ -64,7 +65,7 @@ function liveSkip(provider: ProviderId, env: NodeJS.ProcessEnv = process.env): f
   return false;
 }
 
-const SKIP: Record<ProviderId, false | string> = {
+const SKIP: Record<LiveProviderId, false | string> = {
   github: liveSkip("github"),
   cloudflare: liveSkip("cloudflare"),
   openai: liveSkip("openai"),
@@ -137,7 +138,7 @@ function assertNoSecret(label: string, value: unknown): void {
 // Live harness
 // ---------------------------------------------------------------------------
 
-function refFor(provider: ProviderId): string {
+function refFor(provider: LiveProviderId): string {
   const override = process.env[`${PROVIDER_FLAGS[provider]}_REF`]?.trim();
   if (!override) return DEFAULT_REFS[provider];
   const parsed = parseVaultRef(override);
@@ -145,7 +146,7 @@ function refFor(provider: ProviderId): string {
   return parsed.raw;
 }
 
-function liveWorld(provider: ProviderId) {
+function liveWorld(provider: LiveProviderId) {
   const ledgerStore = new MemoryLedgerStore();
   const ledger = new Ledger({ store: ledgerStore });
   // No `store`: the gateway uses the default CredentialStore, i.e. the real vault path the tools use in production.
@@ -195,7 +196,7 @@ function liveWorld(provider: ProviderId) {
 describe("live suite gating", () => {
   it("needs the master switch, the gate credential AND the provider's own switch", () => {
     const all = { ECHO_VAULT_LIVE_TESTS: "1", ECHO_SDK_API_KEY: "present" };
-    for (const provider of Object.keys(PROVIDER_FLAGS) as ProviderId[]) {
+    for (const provider of Object.keys(PROVIDER_FLAGS) as LiveProviderId[]) {
       const flag = PROVIDER_FLAGS[provider];
       assert.equal(typeof liveSkip(provider, {}), "string");
       assert.equal(typeof liveSkip(provider, { [flag]: "1" }), "string", "a provider switch alone is not enough");
@@ -205,7 +206,7 @@ describe("live suite gating", () => {
       assert.equal(typeof liveSkip(provider, { ...all, ECHO_VAULT_LIVE_TESTS: "yes", [flag]: "1" }), "string");
       assert.equal(liveSkip(provider, { ...all, [flag]: "1" }), false);
       // One provider's switch never enables another.
-      for (const other of Object.keys(PROVIDER_FLAGS) as ProviderId[]) {
+      for (const other of Object.keys(PROVIDER_FLAGS) as LiveProviderId[]) {
         if (other !== provider) assert.equal(typeof liveSkip(other, { ...all, [flag]: "1" }), "string");
       }
     }

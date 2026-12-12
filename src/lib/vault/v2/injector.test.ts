@@ -1035,11 +1035,11 @@ describe("migration 0013 on PGlite", () => {
     }
   });
 
-  it("the full migration set applies in order with 0014 last", async () => {
+  it("the full migration set applies in order with 0015 last", async () => {
     const { readdirSync } = await import("node:fs");
     const dir = new URL("../../../../migrations/", import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-    assert.equal(files.at(-1), "0014_vault_card_caps.sql");
+    assert.deepEqual(files.slice(-2), ["0014_vault_card_caps.sql", "0015_vault_ebay_oauth_state.sql"]);
     assert.equal(files.filter((f) => f.startsWith("0013_")).length, 1);
   });
 });

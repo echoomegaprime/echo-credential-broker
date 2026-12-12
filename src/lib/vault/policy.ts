@@ -56,6 +56,19 @@ export const PROVIDER_POLICIES: Record<ProviderId, ProviderPolicy> = {
     maxResponseBytes: 1024 * 1024,
     timeoutMs: 15_000,
   },
+  ebay: {
+    provider: "ebay",
+    hosts: ["api.sandbox.ebay.com", "api.ebay.com"],
+    // Deliberately empty: eBay needs server-side OAuth mint/refresh and its
+    // own route allowlist (ebay-policy.ts + v2/ebay.ts), never the generic
+    // one-secret-as-Bearer proxy. An empty method list makes every generic
+    // proxy path fail closed (isAllowedMethod is false for every method).
+    methods: [],
+    pathPrefix: "/",
+    maxRequestBytes: 256 * 1024,
+    maxResponseBytes: 1024 * 1024,
+    timeoutMs: 15_000,
+  },
 };
 
 const BLOCKED_HOSTS = new Set([

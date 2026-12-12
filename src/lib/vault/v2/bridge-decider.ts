@@ -19,9 +19,9 @@
  *     being ECHO_VAULT_BRIDGE_DECIDER_TOKEN, compared in constant time by
  *     decideApprovalAsService. Unset/short on the server → every call is 401.
  *
- * The decision itself is decideApprovalAsService (approvals.ts): only
- * connection (vault.client.authorize) and first-use (vault.entry.use.read)
- * approvals are decidable here, and every decision is written to the audit
+ * The decision is made by decideApprovalAsService (approvals.ts).
+ * It refuses eBay writes and seller consent. Each permitted decision
+ * is written to the audit
  * ledger under client_id "service:lyra-consent-bridge" — never as the owner.
  * This path never touches the owner's Telegram identity or callback MACs.
  *

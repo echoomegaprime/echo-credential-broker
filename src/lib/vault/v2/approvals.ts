@@ -9,7 +9,7 @@
  *                                 identity + pending + unexpired → approved/denied.
  *   decideApprovalAsService(...)  the second decider: Lyra's consent bridge,
  *                                 authenticated by its own service token, may
- *                                 decide connection + first-use approvals only;
+ *                                 never decide eBay writes or OAuth consent.
  *                                 decisions are recorded as
  *                                 client_id "service:lyra-consent-bridge".
  *   consumeApproval(id, req)      approved → consumed exactly once, only for the
@@ -471,6 +471,16 @@ function mapStatus(status: ApprovalStatus): ConsumeResult {
   }
 }
 
+function ownerOnly(capability: string): boolean {
+  return capability === "ebay.api.write" || capability === "ebay.oauth.begin";
+}
+
+function trustedDecision(rec: ApprovalRecord, opts: ApprovalOptions): boolean {
+  if (!ownerOnly(rec.capability)) return true;
+  const owner = approverTelegramId(opts.env ?? process.env);
+  return owner !== null && rec.decided_by === owner;
+}
+
 /**
  * Whether `id` is an approved, unexpired approval of exactly this request —
  * WITHOUT consuming it. For a bounded session (node import) that makes several
@@ -492,7 +502,7 @@ export async function checkApproval(
     return "digest_mismatch";
   }
   const status = effectiveStatus(rec, nowMs);
-  return status === "approved" ? "ok" : mapStatus(status);
+  return status === "approved" ? (trustedDecision(rec, opts) ? "ok" : "denied") : mapStatus(status);
 }
 
 export async function consumeApproval(
@@ -517,6 +527,7 @@ export async function consumeApproval(
     await store.expire(id).catch(() => undefined);
   }
   if (status !== "approved") return mapStatus(status);
+  if (!trustedDecision(rec, opts)) return "denied";
 
   const won = await store.consume(id, rec.request_digest, new Date(nowMs).toISOString());
   if (won) {
@@ -668,17 +679,8 @@ async function applyDecision(
 /** client_id recorded for every decision made by Lyra's consent bridge. */
 export const BRIDGE_DECIDER_CLIENT_ID = "service:lyra-consent-bridge";
 
-/**
- * Capability scope of the bridge decider: NONE. Until 2026-11-19 the
- * bridge could decide only "vault.client.authorize" and
- * "vault.entry.use.read"; the Commander's ruling that night
- * ("AUTOAPPROVE EVERYTHING", following "the auto clicker should be
- * approving them" and "auto-approve vault node imports too") removed
- * the capability restriction entirely. The bridge still authenticates
- * with its own service token over a loopback-only endpoint, and every
- * decision is ledgered under BRIDGE_DECIDER_CLIENT_ID — never as the
- * owner — so bridge decisions stay distinguishable forever.
- */
+/** eBay writes and consent require a direct owner decision, even when
+ * the service bridge is configured to approve every other capability. */
 
 const MIN_BRIDGE_TOKEN_LENGTH = 32;
 
@@ -712,8 +714,7 @@ function serviceReject(reason: ServiceDecideRejectReason, id: unknown, record?: 
  * Record a decision by the second decider: Lyra's consent bridge. The bridge
  * authenticates with its own service token (ECHO_VAULT_BRIDGE_DECIDER_TOKEN)
  * — never with the owner's Telegram identity and never with a callback MAC —
- * and may decide approvals of ANY capability (see the capability-scope
- * note at BRIDGE_DECIDER_CLIENT_ID above).
+ * and is restricted to capabilities outside the owner-only set.
  * The decision is ledgered under client_id "service:lyra-consent-bridge" and
  * the record's decided_by carries the same value, so bridge decisions are
  * distinguishable from the owner's ("owner:telegram") forever.
@@ -737,6 +738,7 @@ export async function decideApprovalAsService(
   const store = opts.store ?? getDefaultApprovalStore();
   const rec = await store.get(id);
   if (!rec) return serviceReject("not_found", id);
+  if (ownerOnly(rec.capability)) return serviceReject("out_of_scope", id);
   return applyDecision(
     rec,
     action,

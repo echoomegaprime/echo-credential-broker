@@ -77,6 +77,10 @@ export async function useCredential(
 ): Promise<ToolResult> {
   const started = Date.now();
   const caller = ctx.caller || "unknown";
+  // The dedicated eBay route is the only consumer of these references.
+  if (input.provider === "ebay" || parseVaultRef(input.credential_ref)?.provider === "ebay") {
+    return fail("ebay_proxy_forbidden");
+  }
   if (!ctx.store) {
     await ensureImported();
   }

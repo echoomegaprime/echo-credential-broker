@@ -596,7 +596,10 @@ describe("dispatchTool: tiers, scopes, approvals", () => {
       if (spec.tier === 3) continue;
       const scope = requiredScope(capability);
       if (!scope) assert.fail(capability);
-      if (!/^(deploy|email)\./.test(capability)) assert.ok((SUPPORTED_SCOPES as readonly string[]).includes(scope), `${capability} → ${scope}`);
+      // ebay.* joins deploy/email: registered, but ebay.read/ebay.write are not
+      // grantable scopes yet and no client holds them — the owner decides that.
+      if (!/^(deploy|email|ebay)\./.test(capability)) assert.ok((SUPPORTED_SCOPES as readonly string[]).includes(scope), `${capability} → ${scope}`);
+      if (capability.startsWith("ebay.")) assert.equal((SUPPORTED_SCOPES as readonly string[]).includes(scope), false, `${capability} must stay ungrantable until the owner adds ${scope}`);
     }
   });
 
@@ -1675,5 +1678,259 @@ describe("owner-only admin surface (local stdio)", () => {
     const cut = expectOk(await w.call(reader, "audit_verify"));
     assert.equal(cut.ok, true);
     assert.equal((cut.anchor as { verdict: string }).verdict, "truncated");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// eBay: own tools, never the generic proxy, disabled by default
+// ---------------------------------------------------------------------------
+
+describe("eBay gateway wiring", () => {
+  /** A world whose eBay core is disabled and whose eBay fetch must never run. */
+  function ebayWorld() {
+    const w = makeWorld();
+    const fetches: string[] = [];
+    const deps: GatewayDeps = {
+      ...w.deps,
+      ebay: {
+        env: {}, // no ECHO_VAULT_EBAY_ENABLED
+        fetch: (async (input: RequestInfo | URL) => {
+          fetches.push(String(input));
+          throw new Error("eBay fetch must not run in these tests");
+        }) as typeof fetch,
+      },
+    };
+    return { w, deps, fetches };
+  }
+
+  it("lists both tools, disabled-by-default in the description, no client_id argument", () => {
+    const byName = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
+    const request = byName.get("ebay_request");
+    const begin = byName.get("ebay_oauth_begin");
+    assert.ok(request && begin, "both eBay tools are listed");
+    for (const tool of [request, begin]) {
+      assert.match(tool.description, /DISABLED by default/);
+      assert.match(tool.description, /ECHO_VAULT_EBAY_ENABLED=1/);
+      const props = tool.inputSchema.properties as Record<string, { enum?: readonly string[] }>;
+      assert.deepEqual(props.environment.enum, ["sandbox", "production"]);
+      assert.equal("client_id" in props, false, "identity is never an argument");
+      assert.equal("credential_ref" in props, false, "the core owns the per-environment records");
+      assert.equal("headers" in props, false, "no caller headers");
+    }
+    assert.deepEqual(request.inputSchema.required, ["environment", "method", "path"]);
+    assert.deepEqual(begin.inputSchema.required, ["environment"]);
+    assert.match(request.description, /no batch\/capped grant/);
+    // The generic proxy still does not offer eBay as a provider.
+    for (const name of ["credential_use", "provider_request"]) {
+      const props = byName.get(name)?.inputSchema.properties as Record<string, { enum?: readonly string[] }>;
+      assert.equal(props.provider.enum?.includes("ebay"), false, name);
+    }
+  });
+
+  it("a GET needs ebay.read, and with it the disabled core refuses before any fetch", async () => {
+    const { deps, fetches } = ebayWorld();
+    const args = { environment: "sandbox", method: "GET", path: "/sell/inventory/v1/inventory_item?limit=5" };
+    expectFail(await callWith(client("oc_no_ebay", ["vault.read", "ebay.write"]), "ebay_request", args, deps), "missing_scope");
+    expectFail(await callWith(client("oc_ebay", ["ebay.read"]), "ebay_request", args, deps), "ebay_disabled");
+    assert.deepEqual(fetches, [], "nothing touched eBay");
+  });
+
+  it("the allowlist refuses before policy: no scope probe, no approval page", async () => {
+    const { w, deps, fetches } = ebayWorld();
+    for (const args of [
+      { environment: "sandbox", method: "GET", path: "/identity/v1/oauth2/token" },
+      { environment: "production", method: "DELETE", path: "/sell/inventory/v1/inventory_item/SKU-1" },
+      { environment: "sandbox", method: "POST", path: "/sell/inventory/v1/offer/1/publish/extra" },
+      { environment: "sandbox", method: "GET", path: "https://api.ebay.com/sell/inventory/v1/offer" },
+    ]) {
+      // A client with NO scopes still gets the allowlist refusal, not missing_scope.
+      expectFail(await callWith(client("oc_nobody", []), "ebay_request", args, deps), "ebay_route_not_allowed");
+    }
+    assert.equal(w.telegram.length, 0);
+    assert.deepEqual(fetches, []);
+  });
+
+  it("returns a structured single-offer preview, never approval or a mutation", async () => {
+    const { w, deps, fetches } = ebayWorld();
+    const who = client("oc_ebay", ["ebay.write"]);
+    const path = "/sell/inventory/v1/offer";
+    const body = {
+      sku: "comic-1",
+      marketplaceId: "EBAY_US",
+      format: "FIXED_PRICE",
+      availableQuantity: 1,
+      categoryId: "123",
+      pricingSummary: { price: { value: "500.00", currency: "USD" } },
+      listingPolicies: { paymentPolicyId: "1", returnPolicyId: "2", fulfillmentPolicyId: "3" },
+    };
+    const args = { environment: "sandbox", method: "POST", path, body };
+    const result = expectFail(
+      await callWith(who, "ebay_request", args, deps),
+      "ebay_writes_disabled",
+    );
+    assert.equal(result.tier, 2);
+    assert.equal(result.action_performed, false);
+    assert.deepEqual(result.preview, {
+      query: {},
+      sku: "comic-1",
+      marketplace: "EBAY_US",
+      format: "FIXED_PRICE",
+      quantity: 1,
+      item_count: 1,
+      category: "123",
+      price_usd: "500.00",
+      policy_terms: { payment: "1", returns: "2", fulfillment: "3", verified: false },
+    });
+    for (const bad of [
+      { ...body, availableQuantity: 2 },
+      { ...body, extra: "refuse" },
+      { ...body, pricingSummary: { price: { value: "500.01", currency: "USD" } } },
+      [body],
+      JSON.stringify(body),
+    ]) {
+      expectFail(
+        await callWith(who, "ebay_request", { ...args, body: bad }, deps),
+        "invalid_arguments",
+      );
+    }
+    expectFail(
+      await callWith(who, "ebay_request", { ...args, path: path + "?limit=1" }, deps),
+      "ebay_route_not_allowed",
+    );
+    assert.equal(w.telegram.length, 0);
+    assert.equal(JSON.stringify(await w.rows()).includes("comic-1"), false);
+    assert.deepEqual(fetches, []);
+  });
+
+  async function enabledConsent() {
+    const { MemoryEbayStateStore } = await import("./ebay.ts");
+    const { w, deps, fetches } = ebayWorld();
+    const stateStore = new MemoryEbayStateStore();
+    const env = {
+      ECHO_VAULT_EBAY_ENABLED: "1",
+      ECHO_VAULT_EBAY_SANDBOX_APP_ID: "PublicFixtureApp",
+      ECHO_VAULT_EBAY_SANDBOX_RUNAME: "PublicFixtureRedirect",
+      ECHO_VAULT_EBAY_SANDBOX_EXPECTED_USER_ID: "expected-fixture",
+    } as NodeJS.ProcessEnv;
+    deps.ebay = { ...deps.ebay, env, stateStore };
+    const put = async (field: string, secret: string) =>
+      w.store.put({
+        provider: "ebay",
+        account: "sandbox_" + field,
+        type: "bearer",
+        secret,
+        source: "test",
+      });
+    await put("cert_id", "fixture-private-cert");
+    await put("refresh_token", "fixture-private-refresh");
+    const call = (approval_id?: string) =>
+      callWith(
+        client("oc_ebay", ["ebay.write"]),
+        "ebay_oauth_begin",
+        { environment: "sandbox", ...(approval_id ? { approval_id } : {}) },
+        deps,
+      );
+    return { w, call, put, fetches, stateStore, env };
+  }
+
+  it("preserves public identifiers through the real store, gateway, Telegram approval and JSON redactor", async () => {
+    const { w, call, fetches, stateStore, env } = await enabledConsent();
+    const ask = expectFail(await call(), "approval_required");
+    assert.equal(ask.tier, 2);
+    assert.ok(JSON.stringify(w.telegram).includes("expected-fixture"));
+    await w.tap(String(ask.approval_id), "Approve");
+    const result = expectOk(await call(String(ask.approval_id)));
+    const { safeJson } = await import("../redaction.ts");
+    const serialized = safeJson(result);
+    const url = new URL(JSON.parse(serialized).authorize_url);
+    assert.equal(url.origin, "https://auth.sandbox.ebay.com");
+    assert.equal(url.searchParams.get("client_id"), env.ECHO_VAULT_EBAY_SANDBOX_APP_ID);
+    assert.equal(url.searchParams.get("redirect_uri"), env.ECHO_VAULT_EBAY_SANDBOX_RUNAME);
+    assert.equal(url.searchParams.get("state")?.length, 43);
+    assert.equal(stateStore.records.size, 1);
+    assert.equal(
+      [serialized, JSON.stringify(w.telegram), JSON.stringify(await w.rows())].some((t) =>
+        t.includes("fixture-private-"),
+      ),
+      false,
+    );
+    assert.deepEqual(fetches, []);
+  });
+
+  for (const change of ["seller", "refresh_token", "cert_id"]) {
+    it("invalidates approval after a change to " + change, async () => {
+      const { w, call, put, stateStore, env } = await enabledConsent();
+      const ask = expectFail(await call(), "approval_required");
+      await w.tap(String(ask.approval_id), "Approve");
+      if (change === "seller") env.ECHO_VAULT_EBAY_SANDBOX_EXPECTED_USER_ID = "different-fixture";
+      else await put(change, "fixture-rotated-value");
+      expectFail(await call(String(ask.approval_id)), "approval_digest_mismatch");
+      assert.equal(stateStore.records.size, 0);
+    });
+  }
+
+  it("a service decision saved before the exclusion cannot substitute for the owner", async () => {
+    const { w, call, stateStore } = await enabledConsent();
+    const ask = expectFail(await call(), "approval_required");
+    await w.approvalStore.decide(
+      String(ask.approval_id),
+      "approved",
+      "service:lyra-consent-bridge",
+      new Date().toISOString(),
+    );
+    expectFail(await call(String(ask.approval_id)), "approval_denied");
+    assert.equal(stateStore.records.size, 0);
+  });
+
+  it("refuses the generic broker before credential resolution", async () => {
+    const { useCredential } = await import("../broker.ts");
+    const { store } = makeWorld();
+    let reads = 0;
+    store.resolveSecret = async () => {
+      reads++;
+      return null;
+    };
+    const result = await useCredential(
+      { caller: "test", store },
+      {
+        provider: "ebay",
+        credential_ref: "vault://ebay/sandbox_refresh_token",
+        operation: "GET",
+        resource: "/",
+      },
+    );
+    assert.equal(result.ok, false);
+    assert.equal(reads, 0);
+  });
+
+  it("ebay_oauth_begin is tier 2 ebay.write and takes no client_id", async () => {
+    const { deps, fetches } = ebayWorld();
+    expectFail(await callWith(client("oc_ebay", ["ebay.read"]), "ebay_oauth_begin", { environment: "sandbox" }, deps), "missing_scope");
+    expectFail(
+      await callWith(client("oc_ebay", ["ebay.write"]), "ebay_oauth_begin", { environment: "sandbox" }, deps),
+      "ebay_disabled",
+    );
+    expectFail(
+      await callWith(client("oc_ebay", ["ebay.write"]), "ebay_oauth_begin", { environment: "sandbox", client_id: "oc_someone_else" }, deps),
+      "invalid_arguments",
+    );
+    assert.deepEqual(fetches, []);
+  });
+
+  it("the generic proxy can never reach eBay, by either tool name", async () => {
+    const { deps, fetches } = ebayWorld();
+    const who = client("oc_ebay", ["ebay.read", "ebay.write", "vault.read"]);
+    // Refused at the schema enum in dispatch; proxyPlan itself also hard-stops
+    // provider "ebay" (ebay_proxy_forbidden) now that ebay is a ProviderId, so
+    // widening the enum later cannot quietly open the single-secret proxy.
+    expectFail(
+      await callWith(who, "provider_request", { credential_ref: "vault://ebay/sandbox", provider: "ebay", method: "GET", path: "/sell/inventory/v1/offer" }, deps),
+      "invalid_arguments",
+    );
+    expectFail(
+      await callWith(who, "credential_use", { credential_ref: "vault://ebay/sandbox", provider: "ebay", operation: "POST", resource: "/sell/inventory/v1/offer", body: {} }, deps),
+      "invalid_arguments",
+    );
+    assert.deepEqual(fetches, []);
   });
 });
