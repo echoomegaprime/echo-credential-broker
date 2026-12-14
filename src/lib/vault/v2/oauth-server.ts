@@ -25,7 +25,15 @@
  *     those scopes (scope changes go through `setClientScopes`).
  *   - Access tokens (eva_) and refresh tokens (evr_) are opaque 256-bit random
  *     values, stored only as sha256 hex. Refresh tokens rotate; presenting a
- *     rotated one revokes the whole token family (OAuth 2.1 §4.3.1).
+ *     rotated one revokes the whole token family (OAuth 2.1 §4.3.1). There is
+ *     no concurrent-refresh grace window: reuse is strict, offline or not.
+ *   - `offline_access` (Vault 4.0) is a consent scope, not a resource scope.
+ *     A refresh family issued with it, while the owner still grants it to the
+ *     client, does not expire by time — no absolute or idle family expiry is
+ *     consulted — and ends only at revocation (client status, consent, or
+ *     family/token revocation, checked on every refresh and access-token use).
+ *     Access tokens stay short-lived (1h) either way; families without
+ *     offline_access keep the 30-day refresh expiry unchanged.
  *   - Nothing here logs or returns a raw code, token, verifier, or pending
  *     handle except the one place each is issued to its rightful holder.
  */
@@ -54,8 +62,9 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * Every scope a client can be granted. Scope = `<namespace>.<read|write>` as
- * required by policy-engine.ts (`requiredScope`). No scope implies another.
+ * Resource scopes: the only scopes that carry any privilege at the MCP
+ * resource. Scope = `<namespace>.<read|write>` as required by
+ * policy-engine.ts (`requiredScope`). No scope implies another.
  *   <provider>.read   tier-0 reads through that provider's credential
  *   <provider>.write  tier-1 writes; tier-2 writes still need a per-request approval
  *   vault.read        vault/entry metadata, card + approval status, read-only entry use
@@ -63,7 +72,7 @@ import {
  *   audit.read        read and verify the ledger
  * There is no stripe.write: Stripe writes are payments (tier 3, human only).
  */
-export const SUPPORTED_SCOPES = [
+export const RESOURCE_SCOPES = [
   "github.read",
   "github.write",
   "cloudflare.read",
@@ -77,12 +86,43 @@ export const SUPPORTED_SCOPES = [
   "vault.write",
   "audit.read",
 ] as const;
+
+/**
+ * Authorization-server (consent) scope, NOT a resource scope: it grants no
+ * tool, tier, or entry privilege and is never stored on, or returned from,
+ * an access token's effective scopes. Its only effect is on the refresh
+ * family it was issued with: while it remains in the owner's granted scopes
+ * for the client, that family has no time-based (absolute or idle) expiry
+ * and stays live until revoked — client/consent/family revocation and
+ * strict single-use rotation reuse detection still apply on every use.
+ * It is grantable only the ways every scope is (the owner approving a new
+ * client with it in the approval request, or the owner setting granted
+ * scopes), only when a client asks for it explicitly in an /authorize
+ * `scope` parameter, and never by default, registration, or refresh.
+ */
+export const OFFLINE_ACCESS_SCOPE = "offline_access";
+
+/** Every scope the authorization server can grant: resource scopes + offline_access. */
+export const SUPPORTED_SCOPES = [...RESOURCE_SCOPES, OFFLINE_ACCESS_SCOPE] as const;
 export type VaultScope = (typeof SUPPORTED_SCOPES)[number];
 
-/** Requested when a client asks for nothing specific. Read-only. */
+/**
+ * Requested when a client asks for nothing specific. Read-only, and
+ * deliberately without offline_access: a never-expiring connection must be
+ * asked for explicitly and seen by the owner, never defaulted into.
+ */
 export const DEFAULT_REQUESTED_SCOPES: readonly VaultScope[] = ["github.read", "cloudflare.read", "vault.read"];
 
 export const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
+/**
+ * Idle expiry of a refresh token WITHOUT owner-approved offline_access.
+ * Offline refresh rows still store `created_at + this` in the NOT NULL
+ * `expires_at` column (no fake far-future date, no schema change), but that
+ * value is never consulted for them — neither at the token endpoint nor by
+ * the store purge (see oauth-store.ts). A rollback to pre-4.0 code therefore
+ * fails closed: offline families would simply expire 30 days after their
+ * last rotation instead of living on under code that never approved them.
+ */
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const CODE_TTL_MS = 60 * 1000;
 export const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -389,6 +429,16 @@ export function canonicalScopes(list: Iterable<string>): string[] {
   return SUPPORTED_SCOPES.filter((s) => set.has(s));
 }
 
+/** Canonical scopes minus offline_access: what an access token may ever carry. */
+export function resourceScopes(list: Iterable<string>): string[] {
+  const set = new Set(list);
+  return RESOURCE_SCOPES.filter((s) => set.has(s));
+}
+
+function hasOfflineAccess(scopes: readonly string[]): boolean {
+  return scopes.includes(OFFLINE_ACCESS_SCOPE);
+}
+
 function intersectScopes(a: readonly string[], b: readonly string[]): string[] {
   const bs = new Set(b);
   return canonicalScopes(a.filter((s) => bs.has(s)));
@@ -503,7 +553,11 @@ export function protectedResourceMetadata(cfg: OAuthConfig): Record<string, unkn
   return {
     resource: cfg.resource,
     authorization_servers: [cfg.issuer],
-    scopes_supported: [...SUPPORTED_SCOPES],
+    // Resource scopes only (RFC 9728 §2: scopes usable at this resource).
+    // offline_access carries no privilege here, so advertising it would be
+    // false; it is advertised by the authorization server below, which is
+    // where a client must ask for it — explicitly, at /authorize.
+    scopes_supported: [...RESOURCE_SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "ECHO Vault",
   };
@@ -516,6 +570,8 @@ export function authorizationServerMetadata(cfg: OAuthConfig): Record<string, un
     token_endpoint: cfg.tokenEndpoint,
     registration_endpoint: cfg.registrationEndpoint,
     revocation_endpoint: cfg.revocationEndpoint,
+    // Includes offline_access (RFC 8414 §2): the AS can grant it, with owner
+    // approval, even though the protected resource does not list it.
     scopes_supported: [...SUPPORTED_SCOPES],
     response_types_supported: ["code"],
     response_modes_supported: ["query"],
@@ -894,13 +950,20 @@ async function startAuthorization(cfg: OAuthConfig, p: URLSearchParams): Promise
   }
   const parsed = parseScopeString(p.get("scope"));
   if (parsed === null) return fail("invalid_scope", "unsupported scope requested");
-  const requested = parsed.length
-    ? parsed
-    : client.requested_scopes.length
-      ? canonicalScopes(client.requested_scopes)
-      : [...DEFAULT_REQUESTED_SCOPES];
+  // offline_access counts only when asked for explicitly in this /authorize
+  // request. The no-scope fallbacks (registration scopes, then defaults) are
+  // stripped of it, so registering with it — or asking for nothing — can
+  // never put a never-expiring connection in front of the owner by accident.
+  const fallback = resourceScopes(client.requested_scopes);
+  const requested = parsed.length ? parsed : fallback.length ? fallback : [...DEFAULT_REQUESTED_SCOPES];
+  // An approved client stays inside the owner's granted scopes, offline_access
+  // included: asking for it here cannot widen a grant the owner never gave.
+  // A new client's effective scopes are exactly what the owner is asked to
+  // approve below, and become its grant only on that approval.
   const effective = trusted ? intersectScopes(requested, client.granted_scopes) : requested;
-  if (effective.length === 0) return fail("invalid_scope", "none of the requested scopes are granted to this client");
+  if (resourceScopes(effective).length === 0) {
+    return fail("invalid_scope", "none of the requested scopes are granted to this client");
+  }
 
   // 3. Owner approval for this authorization.
   if (!c.approver) {
@@ -1033,7 +1096,7 @@ async function completeApproved(
   }
   if (!current || current.status !== "approved") return deniedPage();
   const scopes = intersectScopes(claimed.scopes, current.granted_scopes);
-  if (scopes.length === 0) {
+  if (resourceScopes(scopes).length === 0) {
     return redirectError(cfg, claimed.redirect_uri, "invalid_scope", "no granted scopes", claimed.state);
   }
 
@@ -1242,8 +1305,10 @@ async function authorizationCodeGrant(
     return invalidGrant(key, "PKCE verification failed");
   }
   if (client.status !== "approved") return invalidGrant(key, "client is not approved");
+  // Re-intersected with the owner's CURRENT grant: offline_access the owner
+  // withdrew between approval and redemption is not issued.
   const scopes = intersectScopes(rec.scopes, client.granted_scopes);
-  if (scopes.length === 0) return oauthError("invalid_scope", "no granted scopes remain for this client");
+  if (resourceScopes(scopes).length === 0) return oauthError("invalid_scope", "no granted scopes remain for this client");
 
   await clearFailures(key);
   return issueTokens(store, now, {
@@ -1281,13 +1346,24 @@ async function refreshTokenGrant(
     return invalidGrant(key, "refresh token was already used");
   }
   if (rec.revoked_at !== null) return invalidGrant(key, "refresh token was revoked");
-  if (rec.expires_at <= now) return invalidGrant(key, "refresh token expired");
+  // Never expire unless revoked, narrowly: the FAMILY was issued with
+  // offline_access (so a refresh can never add it), the owner STILL grants
+  // it to this client, and the client is still approved. Only then is no
+  // time-based expiry consulted — not the stored expires_at, not an absolute
+  // family age, not an idle window. Reuse (above), token/family revocation,
+  // and client status (below) are still checked on every refresh. Every
+  // other family keeps the exact pre-4.0 expiry check.
+  const offlineApproved =
+    hasOfflineAccess(rec.scopes) && hasOfflineAccess(client.granted_scopes) && client.status === "approved";
+  if (!offlineApproved && rec.expires_at <= now) return invalidGrant(key, "refresh token expired");
   if (client.status !== "approved") return invalidGrant(key, "client is not approved");
 
   const parsed = parseScopeString(params.get("scope"));
   if (parsed === null) return oauthError("invalid_scope", "unsupported scope requested");
+  // Widening check covers offline_access too: a family issued without it
+  // cannot ask for it here, whatever the client's current grant says.
   if (parsed.some((s) => !rec.scopes.includes(s))) return oauthError("invalid_scope", "scope exceeds the original grant");
-  const accessScopes = intersectScopes(parsed.length ? parsed : rec.scopes, client.granted_scopes);
+  const accessScopes = resourceScopes(intersectScopes(parsed.length ? parsed : rec.scopes, client.granted_scopes));
   if (accessScopes.length === 0) return oauthError("invalid_scope", "no granted scopes remain for this client");
 
   if (!(await store.markRefreshUsed(hash, now))) {
@@ -1302,8 +1378,12 @@ async function refreshTokenGrant(
     family_id: rec.family_id,
     resource: rec.resource,
     accessScopes,
-    // The rotated refresh token keeps the original grant (OAuth 2.1 §4.3.3).
-    refreshScopes: rec.scopes,
+    // The rotated refresh token keeps the original grant (OAuth 2.1 §4.3.3),
+    // with one exception: offline_access the owner has since withdrawn is
+    // dropped for good, so this family is back on the 30-day clock and a
+    // later re-grant cannot silently make it immortal again — that takes a
+    // fresh owner-approved authorization.
+    refreshScopes: offlineApproved ? canonicalScopes(rec.scopes) : resourceScopes(rec.scopes),
   });
 }
 
@@ -1316,12 +1396,16 @@ async function issueTokens(
   const refresh = randomValue("evr_");
   registerSecretForRedaction(access);
   registerSecretForRedaction(refresh);
+  // Defence in depth, whatever the caller passed: an access token row never
+  // carries offline_access, so it can never be read back as privilege.
+  const accessScopes = resourceScopes(t.accessScopes);
+  const refreshScopes = canonicalScopes(t.refreshScopes);
   await store.saveToken({
     token_hash: sha256Hex(access),
     kind: "access",
     client_id: t.client_id,
     family_id: t.family_id,
-    scopes: t.accessScopes,
+    scopes: accessScopes,
     resource: t.resource,
     created_at: now,
     expires_at: now + ACCESS_TOKEN_TTL_MS,
@@ -1333,20 +1417,29 @@ async function issueTokens(
     kind: "refresh",
     client_id: t.client_id,
     family_id: t.family_id,
-    scopes: t.refreshScopes,
+    scopes: refreshScopes,
     resource: t.resource,
     created_at: now,
+    // NOT NULL bookkeeping only for an offline family: never consulted for
+    // it at the token endpoint or in the purge (see REFRESH_TOKEN_TTL_MS).
     expires_at: now + REFRESH_TOKEN_TTL_MS,
     used_at: null,
     revoked_at: null,
   });
-  log.info("oauth_tokens_issued", { client_id: t.client_id, family_id: t.family_id, scopes: t.accessScopes });
+  log.info("oauth_tokens_issued", {
+    client_id: t.client_id,
+    family_id: t.family_id,
+    scopes: accessScopes,
+    offline_access: hasOfflineAccess(refreshScopes),
+  });
   return json({
     access_token: access,
     token_type: "Bearer",
     expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
     refresh_token: refresh,
-    scope: t.accessScopes.join(" "),
+    // The granted consent, so a client can see offline_access was approved.
+    // The access token itself carries only the resource scopes above.
+    scope: canonicalScopes([...accessScopes, ...(hasOfflineAccess(refreshScopes) ? [OFFLINE_ACCESS_SCOPE] : [])]).join(" "),
   });
 }
 
@@ -1404,8 +1497,11 @@ export async function handleRevoke(req: Request): Promise<Response> {
 /**
  * Validate an "eva_…" access token against the hashed store: known, kind
  * access, not revoked, not expired, audience == this MCP resource, client
- * still approved. Effective scopes = token scopes ∩ client's current grant, so
- * an owner narrowing a client's scopes takes effect immediately.
+ * still approved. Family and client revocation mark the token row revoked,
+ * so revocation is immediate here too, not at the 1h access-token lapse.
+ * Effective scopes = token scopes ∩ client's current grant, resource scopes
+ * only, so an owner narrowing a client's scopes takes effect immediately and
+ * offline_access — even on a hand-written row — is never resource privilege.
  */
 export async function verifyAccessToken(token: string): Promise<ClientIdentity | null> {
   let cfg: OAuthConfig;
@@ -1426,7 +1522,7 @@ export async function verifyAccessToken(token: string): Promise<ClientIdentity |
     client_id: client.client_id,
     name: client.client_name,
     kind: "oauth",
-    scopes: intersectScopes(rec.scopes, client.granted_scopes),
+    scopes: resourceScopes(intersectScopes(rec.scopes, client.granted_scopes)),
   };
 }
 
@@ -1440,7 +1536,8 @@ export function buildWwwAuthenticate(opts: { error?: "invalid_token" | "insuffic
   }
   const parts = [`Bearer resource_metadata="${cfg.protectedResourceMetadataUrl}"`];
   if (opts.error) parts.push(`error="${opts.error}"`);
-  const scope = opts.scope ? canonicalScopes(opts.scope) : [];
+  // A resource challenge never asks for offline_access: it is not usable here.
+  const scope = opts.scope ? resourceScopes(opts.scope) : [];
   if (scope.length) parts.push(`scope="${scope.join(" ")}"`);
   return parts.join(", ");
 }

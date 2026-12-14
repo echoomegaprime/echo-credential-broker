@@ -135,6 +135,21 @@ export interface OAuthStore {
 
 /** Keep expired token rows this long so refresh-token reuse is still detectable. */
 const TOKEN_RETENTION_AFTER_EXPIRY_MS = 24 * 60 * 60 * 1000;
+/**
+ * Must match OFFLINE_ACCESS_SCOPE in oauth-server.ts (not imported: that
+ * module imports this one). A refresh row carrying it is exempt from the
+ * expiry purge — its stored expires_at is NOT NULL bookkeeping that no
+ * expiry decision may consult, and deleting a rotated (used) offline row
+ * would also destroy strict reuse detection for a family that is meant to
+ * live until revoked. Cost: one small hashed row per rotation, kept until
+ * the client itself is removed. Access rows never carry the scope and are
+ * purged exactly as before.
+ */
+const OFFLINE_ACCESS_SCOPE = "offline_access";
+
+function isOfflineRefresh(rec: TokenRecord): boolean {
+  return rec.kind === "refresh" && rec.scopes.includes(OFFLINE_ACCESS_SCOPE);
+}
 const CODE_RETENTION_AFTER_EXPIRY_MS = 60 * 60 * 1000;
 const PENDING_RETENTION_AFTER_EXPIRY_MS = 60 * 60 * 1000;
 
@@ -338,7 +353,7 @@ export class MemoryOAuthStore implements OAuthStore {
       if (p.expires_at + PENDING_RETENTION_AFTER_EXPIRY_MS < now) this.pending.delete(h);
     }
     for (const [h, t] of this.tokens) {
-      if (t.expires_at + TOKEN_RETENTION_AFTER_EXPIRY_MS < now) this.tokens.delete(h);
+      if (!isOfflineRefresh(t) && t.expires_at + TOKEN_RETENTION_AFTER_EXPIRY_MS < now) this.tokens.delete(h);
     }
   }
 }
@@ -692,7 +707,13 @@ export class SqlOAuthStore implements OAuthStore {
     await this.q(`delete from vault_oauth_pending where expires_at < $1`, [
       now - PENDING_RETENTION_AFTER_EXPIRY_MS,
     ]);
-    await this.q(`delete from vault_oauth_tokens where expires_at < $1`, [now - TOKEN_RETENTION_AFTER_EXPIRY_MS]);
+    // Offline refresh rows are exempt (see OFFLINE_ACCESS_SCOPE above).
+    await this.q(
+      `delete from vault_oauth_tokens
+        where expires_at < $1
+          and not (kind = 'refresh' and scopes @> $2::jsonb)`,
+      [now - TOKEN_RETENTION_AFTER_EXPIRY_MS, JSON.stringify([OFFLINE_ACCESS_SCOPE])],
+    );
   }
 }
 

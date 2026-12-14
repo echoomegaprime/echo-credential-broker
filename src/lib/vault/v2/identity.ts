@@ -23,12 +23,14 @@ import type { OAuthClientRecord } from "./oauth-store.ts";
 import {
   ACCESS_TOKEN_RE,
   DEFAULT_REQUESTED_SCOPES,
+  RESOURCE_SCOPES,
   SUPPORTED_SCOPES,
   buildWwwAuthenticate,
   canonicalScopes,
   oauthEnv,
   oauthNow,
   oauthStore,
+  resourceScopes,
   verifyAccessToken,
 } from "./oauth-server.ts";
 
@@ -99,9 +101,11 @@ export function localIdentity(name: string): ClientIdentity {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const unknown = requested.filter((s) => !(SUPPORTED_SCOPES as readonly string[]).includes(s));
+    // Resource scopes only: offline_access belongs to an OAuth refresh
+    // family and means nothing (and must grant nothing) on stdio.
+    const unknown = requested.filter((s) => !(RESOURCE_SCOPES as readonly string[]).includes(s));
     if (unknown.length) log.warn("local_scopes_unknown_dropped", { unknown });
-    scopes = canonicalScopes(requested);
+    scopes = resourceScopes(requested);
   }
   return { client_id: `local:${normalized}`, name: normalized, kind: "local", scopes };
 }
