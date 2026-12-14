@@ -177,6 +177,7 @@ import { anchorHead, newestAnchorVerdict, verifyAnchorLine, type AnchorDeps } fr
 import {
   enforceRateLimits,
   evaluatePolicy,
+  evaluatePolicyWithRateLimits,
   lookupCapability,
   requiredScope,
   type EvaluateOptions,
@@ -303,7 +304,7 @@ const PROXY_NOTE =
 export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "vault_status",
-    description: "Broker status and invariant. Tier 0, scope vault.read. Never returns secrets.",
+    description: "Use entry_store.total for non-deleted Vault entries. Legacy credential_count counts provider cache references only. Counts overlap and must not be added. Master Vault total unknown. Tier 0, scope vault.read.",
     inputSchema: schema({}),
   },
   {
@@ -1966,7 +1967,42 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
     resource: "vault:status",
     params: {},
     summary: "Read broker status",
-    run: async () => fromV1(await vaultStatus(env.broker)),
+    run: async () => {
+      const status = await vaultStatus(env.broker);
+      if (!status.ok || !isRecord(status.data)) return fromV1(status);
+      // Match entry_list visibility, including custom denials and rate limits.
+      // A failed inventory must never look like a successfully counted empty store.
+      let entryStore = null;
+      try {
+        const access = await evaluatePolicyWithRateLimits(
+          { client: env.identity, capability: "vault.entry.list", resource: "entry:*", params: {} },
+          env.deps.rules,
+          env.deps.policy,
+        );
+        if (access.decision === "allow") {
+          const entries = await listEntries({}, env.deps.cards);
+          entryStore = {
+            total: entries.length,
+            active: entries.filter((e) => e.status === "active").length,
+            needs_reentry: entries.filter((e) => e.status === "needs_reentry").length,
+            sites: new Set(entries.map((e) => e.site)).size,
+          };
+        }
+      } catch {
+        // Do not expose storage errors or connection details.
+      }
+      return fromV1({
+        ok: true,
+        data: {
+          ...status.data,
+          credential_count_source: "provider_cache",
+          provider_cache_count: status.data.credential_count,
+          entry_store: entryStore,
+          // Provider search results are partial and may overlap the entry store.
+          canonical_metadata_count: null,
+        },
+      });
+    },
   }),
   vault_list: (_a, env) => ({
     capability: "vault.list",
