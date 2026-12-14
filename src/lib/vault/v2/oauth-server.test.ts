@@ -562,6 +562,9 @@ describe("authorization endpoint", () => {
     const { challenge } = pkce();
     const res = await authorize(authParams(clientId, challenge, { scope: "github.read github.write" }));
     assert.equal(res.status, 200);
+    const page = await res.text();
+    assert.match(page, /Outside the current grant: github.write/);
+    assert.ok(page.includes("/console/clients#client-" + encodeURIComponent(clientId)));
     const last = h.approver.requests.at(-1);
     assert.equal(last?.is_new_client, false);
     assert.deepEqual(last?.requested_scopes, ["github.read"]);

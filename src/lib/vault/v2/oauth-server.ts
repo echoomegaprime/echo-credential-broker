@@ -791,7 +791,7 @@ function redirectError(cfg: OAuthConfig, redirectUri: string, error: string, des
   return redirectTo(url.toString());
 }
 
-function waitingPage(cfg: OAuthConfig, handle: string, clientName: string, redirectHost: string, scopes: string[]): Response {
+function waitingPage(cfg: OAuthConfig, handle: string, clientName: string, redirectHost: string, scopes: string[], clientId: string, missing: string[] = []): Response {
   return htmlPage({
     status: 200,
     title: "Approve this connection on your phone",
@@ -801,7 +801,11 @@ function waitingPage(cfg: OAuthConfig, handle: string, clientName: string, redir
       "Requested access:",
     ],
     list: scopes,
-    after: ["Check your phone and approve or deny. Keep this page open — it refreshes automatically."],
+    after: [
+      ...(missing.length ? [`Outside the current grant: ${escapeHtml(missing.join(", "))}.`] : []),
+      "Check your phone and approve or deny. Keep this page open — it refreshes automatically.",
+      `Only the listed permissions can be approved. Missing access? Deny this request, review <a href="/console/clients#client-${encodeURIComponent(clientId)}" target="_blank" rel="noopener noreferrer">client permissions</a> for <code>${escapeHtml(clientId)}</code>, then reconnect.`,
+    ],
     refreshUrl: `${cfg.authorizationEndpoint}?pending=${encodeURIComponent(handle)}`,
   });
 }
@@ -900,7 +904,7 @@ async function startAuthorization(cfg: OAuthConfig, p: URLSearchParams): Promise
       ? canonicalScopes(client.requested_scopes)
       : [...DEFAULT_REQUESTED_SCOPES];
   const effective = trusted ? intersectScopes(requested, client.granted_scopes) : requested;
-  if (effective.length === 0) return fail("invalid_scope", "none of the requested scopes are granted to this client");
+  if (effective.length === 0) return fail("invalid_scope", "none of the requested scopes are granted to this client. Review permissions in the owner console and reconnect");
 
   // 3. Owner approval for this authorization.
   if (!c.approver) {
@@ -957,7 +961,7 @@ async function startAuthorization(cfg: OAuthConfig, p: URLSearchParams): Promise
     scopes: effective,
     redirect_host: redirectHost,
   });
-  return waitingPage(cfg, handle, client.client_name, redirectHost, effective);
+  return waitingPage(cfg, handle, client.client_name, redirectHost, effective, client.client_id, requested.filter((scope) => !effective.includes(scope)));
 }
 
 async function pollPending(cfg: OAuthConfig, handle: string): Promise<Response> {
@@ -987,12 +991,12 @@ async function pollPending(cfg: OAuthConfig, handle: string): Promise<Response> 
     status = await c.approver.checkClientApproval(rec.approval_id);
   } catch (err) {
     log.warn("oauth_owner_approval_check_failed", { client_id: rec.client_id, error: sanitizeError(err).message });
-    return waitingPage(cfg, handle, client.client_name, redirectHostOf(rec.redirect_uri), rec.scopes);
+    return waitingPage(cfg, handle, client.client_name, redirectHostOf(rec.redirect_uri), rec.scopes, client.client_id);
   }
 
   switch (status) {
     case "pending":
-      return waitingPage(cfg, handle, client.client_name, redirectHostOf(rec.redirect_uri), rec.scopes);
+      return waitingPage(cfg, handle, client.client_name, redirectHostOf(rec.redirect_uri), rec.scopes, client.client_id);
     case "approved":
       return completeApproved(cfg, store, idHash, client, now);
     case "expired":

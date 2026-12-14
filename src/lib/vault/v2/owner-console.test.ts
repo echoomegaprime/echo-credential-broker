@@ -990,6 +990,12 @@ describe("step-up", () => {
         client_id: "oc_managed", client_name: "Managed", redirect_uris: ["http://127.0.0.1:1/cb"], requested_scopes: ["github.read"],
         granted_scopes: ["github.read"], status: "approved", created_at: T0, approved_at: T0, revoked_at: null,
       });
+      const clients = await w.send("GET", "/console/clients", { cookie: l.cookie });
+      assert.match(clients.text, /id="client-oc_managed"/);
+      assert.match(clients.text, /type="button" data-scope-preset="vault.read vault.write"/);
+      assert.match(clients.text, /type="button" data-scope-preset="all"/);
+      assert.match(clients.text, /value="github.read" checked/);
+      assert.doesNotMatch(clients.text, /value="vault.write" checked/);
       const id = await w.seedEntry("stepup.example.com", "a", "api_key", "stepup-test-secret-000001");
       secretsToScan.add("stepup-test-secret-000001");
       const grant = (path: string) => w.grants.add({
