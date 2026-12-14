@@ -524,6 +524,34 @@ describe("HTTP transports authenticate before anything else", () => {
 // ---------------------------------------------------------------------------
 
 describe("dispatchTool: tiers, scopes, approvals", () => {
+  it("separates provider cache references from entry metadata without exposing rows", async () => {
+    const w = makeWorld();
+    const who = client("oc_inventory", ["vault.read", "vault.write"]);
+    const read = async () => expectOk(await w.call(who, "vault_status"));
+    const empty = await read();
+    assert.deepEqual(empty.entry_store, { total: 0, active: 0, needs_reentry: 0, sites: 0 });
+    const id = await seedEntry(w, who, { site: "counts.example", account: "private-label", kind: "api_key", secret: "fake-inventory-key-000000000" });
+    const status = await read();
+    assert.equal(status.credential_count_source, "provider_cache");
+    assert.equal(status.provider_cache_count, empty.credential_count);
+    assert.equal(status.provider_cache_count, status.credential_count);
+    assert.equal(status.canonical_metadata_count, null);
+    assert.deepEqual(status.entry_store, { total: 1, active: 1, needs_reentry: 0, sites: 1 });
+    assert.doesNotMatch(JSON.stringify(status), /counts.example|private-label|fake-inventory-key/);
+    const now = new Date().toISOString();
+    await w.entries.flag(id, "test", now);
+    assert.deepEqual((await read()).entry_store, { total: 1, active: 0, needs_reentry: 1, sites: 1 });
+    w.deps.rules = [{ client_id: "*", capability: "vault.entry.list", resources: [] }];
+    assert.equal((await read()).entry_store, null);
+    w.deps.rules = [];
+    await w.entries.markDeleted(id, now);
+    assert.deepEqual((await read()).entry_store, empty.entry_store);
+    w.entries.list = async () => { throw new Error("private-storage-error"); };
+    const unavailable = await read();
+    assert.equal(unavailable.entry_store, null);
+    assert.doesNotMatch(JSON.stringify(unavailable), /private-storage-error/);
+  });
+
   it("tier 0 with the scope is allowed and ledgered", async () => {
     const w = makeWorld();
     const who = client("oc_reader", ["vault.read", "audit.read"]);
