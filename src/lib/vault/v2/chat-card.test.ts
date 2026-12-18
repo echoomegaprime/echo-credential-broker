@@ -273,6 +273,71 @@ describe("in-chat card: tool surface and MCP Apps declaration", () => {
   });
 });
 
+describe("shared card storage outage", () => {
+  it("checks the gateway before issuing a card and never sends a dead link", async () => {
+    const w = makeWorld();
+    const queries: string[] = [];
+    w.backend.search = async (q) => { queries.push(q); throw new Error("untrusted upstream response"); };
+    const r = await w.tool(CLAUDE, "entry_request_card", { site: "github.com", account: "bot", kind: "api_key", reason: "owner request" });
+    assert.equal(r.structuredContent.error, "vault_unavailable");
+    assert.deepEqual(queries, ["echo_card_storage_healthcheck"]);
+    assert.equal(w.tg.length, 0);
+    assert.equal((await w.cards.countOpen(CLAUDE.client_id, new Date(w.clock.t).toISOString())), 0);
+    assert.ok(!JSON.stringify(r).includes("untrusted upstream response"));
+  });
+
+  it("does not offer either input during an outage and the same pending card works after recovery", async () => {
+    const w = makeWorld();
+    const { cardId } = await w.requestAndOpen();
+    const token = w.telegramToken();
+    const page = () => handleCardRequest(new Request(ORIGIN + "/card/" + token), token, w.cardsDeps);
+    const healthy = w.backend.search.bind(w.backend);
+    w.backend.search = async () => { throw new Error("untrusted upstream response"); };
+    const res = await page();
+    assert.equal(res.status, 503);
+    const html = await res.text();
+    assert.match(html, /storage is temporarily unavailable/i);
+    assert.doesNotMatch(html, /<form|untrusted upstream response/i);
+    const v = w.verifier();
+    const open = () => w.tool(CLAUDE, "entry_card_open", { card_id: cardId, challenge: w.challenge(v) });
+    const refused = await open();
+    assert.equal(refused.structuredContent.error, "vault_unavailable");
+    assert.equal(refused._meta?.[CHAT_CARD_META_KEY], undefined);
+    w.backend.search = healthy;
+    assert.equal((await page()).status, 200);
+    const cap = (await open())._meta[CHAT_CARD_META_KEY].cap;
+    assert.equal((await w.redeem({ card_id: cardId, cap, verifier: v, secret: SECRET })).status, 200);
+    assert.equal((await page()).status, 410);
+  });
+
+  it("requires a positive write receipt and never automatically resends a value", async () => {
+    const w = makeWorld();
+    const { cardId, v, cap } = await w.requestAndOpen();
+    let calls = 0;
+    w.backend.put = async () => {
+      calls++;
+      return { stored: false, service: "test", version: 0, key_fingerprint: "" };
+    };
+    const res = await w.redeem({ card_id: cardId, cap, verifier: v, secret: SECRET });
+    assert.equal(res.status, 503);
+    assert.equal(res.json.error, "vault_unavailable");
+    assert.match(res.json.message, /could not confirm/i);
+    assert.equal((await w.entries.list({})).length, 0);
+    assert.equal((await w.cards.get(cardId))?.status, "pending");
+    assert.equal(calls, 1);
+    const token = w.telegramToken();
+    const page = await handleCardRequest(new Request(ORIGIN + "/card/" + token, {
+      method: "POST", body: new URLSearchParams({ secret: SECRET }),
+    }), token, w.cardsDeps);
+    assert.equal(page.status, 503);
+    const html = await page.text();
+    assert.match(html, /could not confirm/i);
+    assert.doesNotMatch(html, /<form/i);
+    assert.ok(!html.includes(SECRET));
+    assert.equal(calls, 2);
+  });
+});
+
 // ------------------------------------------------------------------ the main property
 
 describe("in-chat card: the typed value never reaches the model, a tool, a log or the audit trail", () => {

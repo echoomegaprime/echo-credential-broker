@@ -43,6 +43,8 @@ import { log } from "../log.ts";
 import { MAX_COOKIE_INPUT_CHARS } from "./cookie-jar.ts";
 import {
   lookupCard,
+  requireCardStorage,
+  STORAGE_UNAVAILABLE,
   MAX_SECRET_LENGTH,
   MIN_SECRET_LENGTH,
   submitCard,
@@ -339,6 +341,11 @@ export async function handleCardRequest(
       if (found.state !== "pending") {
         return messagePage(found.state === "invalid" ? 404 : 410, "Card unavailable", DEAD_LINK);
       }
+      try {
+        await requireCardStorage(deps);
+      } catch {
+        return messagePage(503, "Storage unavailable", STORAGE_UNAVAILABLE + " Reload this page to check again.");
+      }
       return formPage(200, found.card);
     }
     if (method !== "POST") {
@@ -382,6 +389,7 @@ export async function handleCardRequest(
     );
     if (result.ok) return successPage(result.entry, result.reentry, result.cookies);
     const status = FAILURE_STATUS[result.code] ?? 400;
+    if (result.code === "vault_unavailable") return messagePage(status, "Save unconfirmed", result.message);
     if (result.card) return formPage(status, result.card, result.message);
     return messagePage(status, "Card unavailable", DEAD_LINK);
   } catch (err) {

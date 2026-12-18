@@ -38,6 +38,7 @@ import {
   cardContext,
   cardDelivery,
   pendingCardView,
+  requireCardStorage,
   submitCardForChat,
   type CardsDeps,
   type CardSubmission,
@@ -233,6 +234,7 @@ export async function openChatCard(input: ChatCardOpenInput, deps: ChatCardDeps 
   const view = pendingCardView(card, nowMs);
   if (!view) throw new CardError("card_unavailable", "This card is expired or already completed");
 
+  await requireCardStorage(deps);
   const cap = randomBytes(32).toString("base64url");
   // NOT registered for redaction: it must leave this process in exactly one place (the tool result `_meta`).
   const capExpiresMs = Math.min(Date.parse(card.expires_at), nowMs + CHAT_CAP_TTL_MS);
