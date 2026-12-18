@@ -1682,6 +1682,23 @@ export function cardDelivery(env: NodeJS.ProcessEnv = process.env): CardDelivery
   return v === "chat" || v === "telegram" ? v : "both";
 }
 
+// Both delivery paths store through this gateway. Probe a fixed, non-owner
+// name, never the user's account or secret. Successful lookup only establishes
+// reachability. A save must separately receive a positive signed-write result.
+export const STORAGE_UNAVAILABLE = "Vault storage is temporarily unavailable. Wait for recovery before entering a value on either screen.";
+
+export async function requireCardStorage(deps: CardsDeps): Promise<void> {
+  try {
+    const backend = await ctx(deps).backend();
+    const result = await backend.search("echo_card_storage_healthcheck", "Check Vault storage connectivity before owner card entry.");
+    if (["NOT_FOUND", "EXACT", "AMBIGUOUS"].includes(result.status)) return;
+  } catch {
+    // Never expose upstream diagnostic text or lookup results.
+  }
+  log.warn("vault_card_storage_unavailable", { reason: "gateway_check_failed" });
+  throw new CardError("vault_unavailable", STORAGE_UNAVAILABLE);
+}
+
 /**
  * Ask the operator to type a secret. Returns only {card_id, status, expires_at}:
  * the token and the secret never reach the requester. When the identity already
@@ -1731,6 +1748,8 @@ export async function requestCard(input: RequestCardInput, deps: CardsDeps = {})
   if ((await c.cards.countOpen(client.client_id, c.nowIso)) >= MAX_PENDING_CARDS_PER_CLIENT) {
     throw new CardError("too_many_pending_cards", "Too many pending cards for this client; wait for one to finish");
   }
+
+  await requireCardStorage(deps);
 
   const token = randomBytes(TOKEN_BYTES).toString("base64url");
   registerSecretForRedaction(token); // never in a log line, ledger row or error
@@ -2078,13 +2097,14 @@ async function submitResolvedCard(
     const id = target ? target.id : `ve_${randomBytes(16).toString("hex")}`;
     const backend = await c.backend();
     try {
-      await backend.put(
+      const receipt = await backend.put(
         backendService(id),
         BACKEND_USERNAME,
         secret,
         `echo-credential-broker vault v2 entry: ${entryLabel(site, account, purpose)} (${card.kind})`,
         BYPASS_REASON,
       );
+      if (receipt?.stored !== true) throw new Error("unconfirmed write");
     } catch {
       throw new EntryError("vault_unavailable", "vault write failed");
     }
@@ -2110,7 +2130,7 @@ async function submitResolvedCard(
     await c.cards.release(card.id).catch(() => undefined);
     const code = err instanceof EntryError ? err.code : "store_failed";
     log.error("vault_card_submit_failed", { card_id: card.id, error: code });
-    if (code === "vault_unavailable") return retry("vault_unavailable", "The vault could not be reached. Try again.");
+    if (code === "vault_unavailable") return retry("vault_unavailable", "Vault could not confirm the save. Both screens use the same storage. Check card status before trying again.");
     if (code === "entry_exists") {
       return retry("entry_exists", "An entry already exists for this site, account and kind. Request a re-entry instead.");
     }
