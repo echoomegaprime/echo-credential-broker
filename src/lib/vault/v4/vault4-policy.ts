@@ -98,6 +98,10 @@ export function validateEnvelope(e: Envelope): Envelope {
  */
 export function authorizeAgent(args: {
   seat: SeatIdentity; envelope: Envelope; grant: EshGrant; action: string;
+  /** The minimum ESH tier the call itself requires (the gateway mapping's
+   * tier for the tool being authorized). A grant below it never authorizes
+   * the call, however generous its use cap. */
+  requiredTier: string;
   sessionId: string; nowMs: number; entryId?: string | null;
   verifyEshGrant: (g: EshGrant) => boolean;
 }): { grantId: string; spend: 1 } {
@@ -118,6 +122,14 @@ export function authorizeAgent(args: {
   if (!Object.hasOwn(TIER_CAPS, grant.tier) ||
       TIER_ORDER.indexOf(grant.tier) > TIER_ORDER.indexOf(envelope.maxTier))
     throw new Denied("tier outside owner envelope");
+  // The call's own minimum tier binds independently of the envelope: the
+  // envelope says what the seat may ever do, the mapping says what THIS
+  // tool demands (inject/transfer T3, entry-use writes T2, …). Without
+  // this check a T0 grant (cap 50) containing entry.use would authorize
+  // a T3 tool at a 50-use cap and skip its per-request approval.
+  if (!Object.hasOwn(TIER_CAPS, args.requiredTier) ||
+      TIER_ORDER.indexOf(grant.tier) < TIER_ORDER.indexOf(args.requiredTier))
+    throw new Denied("grant tier below the tier this call requires");
   if (grant.expiresAtMs <= grant.issuedAtMs ||
       grant.expiresAtMs - grant.issuedAtMs > MAX_GRANT_TTL_MS)
     throw new Denied("grant TTL invalid or over 7 days");

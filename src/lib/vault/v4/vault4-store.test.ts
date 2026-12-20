@@ -93,6 +93,7 @@ const spend = (store: Vault4Store, o: object = {}) =>
     oauthClientId: "oc_client_a",
     grantId: "grant-1",
     action: "entry.use",
+    requiredTier: "T1",
     sessionId: "session-a",
     nowMs: NOW,
     entryId: ENTRY,
@@ -120,6 +121,22 @@ function runSuite(name: string, make: Make): void {
         uses: 1,
         maxUses: 10,
       });
+      assert.equal((await store.getGrant("grant-1"))?.uses, 1);
+    });
+
+    it("a grant below the tier the call requires is refused and spends nothing", async () => {
+      const { store } = await make();
+      await seed(store); // T2 grant inside a T2 envelope
+      // The call requires T3 (e.g. entry_inject / entry_transfer): the T2
+      // grant is inside its envelope yet must not authorize it.
+      await assert.rejects(spend(store, { requiredTier: "T3" }), Denied);
+      assert.equal((await store.getGrant("grant-1"))?.uses, 0);
+      // An unknown required tier fails closed too.
+      await assert.rejects(spend(store, { requiredTier: "T9" }), Denied);
+      assert.equal((await store.getGrant("grant-1"))?.uses, 0);
+      // At exactly the required tier the same grant spends normally.
+      const spent = await spend(store, { requiredTier: "T2" });
+      assert.equal(spent.uses, 1);
       assert.equal((await store.getGrant("grant-1"))?.uses, 1);
     });
 

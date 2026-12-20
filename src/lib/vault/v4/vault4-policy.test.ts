@@ -15,7 +15,7 @@ const grant = (o: object = {}) => ({ grantId: "g1", seatId: "seat-a",
   tier: "T2", issuedAtMs: NOW - 1000, expiresAtMs: NOW + 60_000,
   maxUses: 10, uses: 0, entryIds: ["ent_1"], signature: "synthetic", ...o });
 const call = (o: object = {}) => authorizeAgent({ seat, envelope, grant: grant(),
-  action: "entry.use", sessionId: "s1", nowMs: NOW, entryId: "ent_1",
+  action: "entry.use", requiredTier: "T1", sessionId: "s1", nowMs: NOW, entryId: "ent_1",
   verifyEshGrant: () => true, ...o } as never);
 const owner = (o: object = {}) => ({ subject: "owner", method: "webauthn",
   authenticatedAtMs: NOW - 1000, assertionId: "a1", ...o });
@@ -36,6 +36,23 @@ test("identity, session, vouched, signature, entry, tier limits", () => {
   assert.throws(() => call({ verifyEshGrant: () => false }), Denied);
   assert.throws(() => call({ entryId: "ent_2" }), Denied);
   assert.throws(() => call({ grant: grant({ tier: "T3", maxUses: 5 }) }), Denied);
+});
+test("grant tier must meet the tier the call itself requires", () => {
+  // Isolate the required-tier check from the envelope ceiling: an
+  // envelope whose maxTier is T3, so only the call's minimum can bind.
+  const wide = { ...envelope, maxTier: "T3" };
+  // A T0 grant (cap 50) never authorizes a T3 call.
+  assert.throws(() => call({ envelope: wide, requiredTier: "T3",
+    grant: grant({ tier: "T0", maxUses: 50 }) }), Denied);
+  // A T2 grant is below a T3 call, at a T2 call, above a T1 call.
+  assert.throws(() => call({ envelope: wide, requiredTier: "T3" }), Denied);
+  assert.deepEqual(call({ envelope: wide, requiredTier: "T2" }), { grantId: "g1", spend: 1 });
+  assert.deepEqual(call({ envelope: wide, requiredTier: "T1" }), { grantId: "g1", spend: 1 });
+  // A T3 grant at a T3 call spends.
+  assert.deepEqual(call({ envelope: wide, requiredTier: "T3",
+    grant: grant({ tier: "T3", maxUses: 5 }) }), { grantId: "g1", spend: 1 });
+  // An unknown required tier fails closed, never open.
+  assert.throws(() => call({ envelope: wide, requiredTier: "T9" }), Denied);
 });
 test("TTL <=7d, cap per tier, exhaustion, revocation", () => {
   assert.throws(() => call({ grant: grant({ expiresAtMs: NOW + 8 * 864e5 }) }), Denied);

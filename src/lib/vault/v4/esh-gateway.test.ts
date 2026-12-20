@@ -9,6 +9,7 @@
  * Synthetic identities, grants and secrets only.
  */
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { after, describe, it } from "node:test";
 import { FakeVaultBackend } from "../backend.ts";
 import { CredentialStore } from "../store.ts";
@@ -24,6 +25,12 @@ import {
 import type { ClientIdentity } from "../v2/contracts.ts";
 import { MemoryEntryGrantStore } from "../v2/entry-grants.ts";
 import { dispatchTool, type GatewayDeps, type GatewayResult } from "../v2/gateway.ts";
+import {
+  enrollInjector,
+  MemoryInjectTicketStore,
+  MemoryInjectorStore,
+  type InjectorDeps,
+} from "../v2/injector.ts";
 import { Ledger, MemoryLedgerStore } from "../v2/ledger.ts";
 import { mintOwnerIdentity } from "../v2/owner-identity.ts";
 import { MemoryRateLimitStore, setDefaultRateLimitStore } from "../v2/rate-limit-store.ts";
@@ -110,6 +117,7 @@ interface World {
   siteCalls: Array<{ url: string; auth: string }>;
   entryId: string;
   otherEntryId: string;
+  seed: (site: string, account: string, kind?: "api_key" | "password", secret?: string) => Promise<string>;
   call: (who: ClientIdentity, name: string, args?: Record<string, unknown>) => Promise<GatewayResult>;
 }
 
@@ -165,22 +173,27 @@ async function makeWorld(): Promise<World> {
   const call: World["call"] = (who, name, args = {}) => dispatchTool(who, name, args, deps);
 
   // Seed two entries through the real card flow.
-  const seed = async (site: string, account: string): Promise<string> => {
-    await requestCard({ client: plainIdentity, site, account, kind: "api_key", reason: "seed" }, cards);
+  const seed = async (
+    site: string,
+    account: string,
+    kind: "api_key" | "password" = "api_key",
+    secret: string = SECRET,
+  ): Promise<string> => {
+    await requestCard({ client: plainIdentity, site, account, kind, reason: "seed" }, cards);
     const text = String(telegram[telegram.length - 1]?.payload.text ?? "");
     const token = /\/card\/([A-Za-z0-9_-]{43})/.exec(text)?.[1];
     assert.ok(token, "card token delivered");
-    const filled = await submitCard(token, { secret: SECRET }, cards);
+    const filled = await submitCard(token, { secret }, cards);
     assert.equal(filled.ok, true, JSON.stringify(filled));
     const entries = await listEntries({ site }, cards);
-    const found = entries.find((e) => e.account === account);
+    const found = entries.find((e) => e.account === account && e.kind === kind);
     assert.ok(found, "seeded entry listed");
     return found.id;
   };
   const entryId = await seed("api.example.com", "svc");
   const otherEntryId = await seed("api.other.example.com", "svc");
 
-  return { deps, v4, services, ledger, ledgerStore, siteCalls, entryId, otherEntryId, call };
+  return { deps, v4, services, ledger, ledgerStore, siteCalls, entryId, otherEntryId, seed, call };
 }
 
 async function seedSeat(w: World, envelopeOverrides: Record<string, unknown> = {}): Promise<void> {
@@ -349,6 +362,117 @@ describe("Vault 4 gateway wiring", () => {
     expectOk(await w.call(seatIdentity, "entry_use", args));
     expectFail(await w.call(seatIdentity, "entry_use", args), "esh_denied");
     assert.equal((await w.v4.getGrant("grant-1"))?.uses, 2);
+  });
+
+  it("required tier: a below-tier grant never authorizes a higher-tier tool — no spend, no execution, no approval shortcut", async () => {
+    const grantArgs = { esh_grant_id: "grant-1", esh_session_id: "session-a" };
+    const transferArgs = {
+      from_site: "api.example.com",
+      to_site: "api.other.example.com",
+      method: "POST",
+      url_path: "/v1/receive",
+      body: { api_key: "{{vault:source}}" },
+      task: "hand the service key to the other service",
+    };
+
+    // T1 grant on an entry-use WRITE (the tool requires T2).
+    {
+      const w = await makeWorld();
+      await seedSeat(w); // envelope maxTier T2: the T1 grant is inside it
+      await w.v4.registerVerifiedGrant(grant({ tier: "T1", maxUses: 25 }), NOW);
+      const callsBefore = w.siteCalls.length;
+      const res = await w.call(seatIdentity, "entry_use", useArgs(w, { method: "POST", body: { x: 1 }, ...grantArgs }));
+      assert.equal(res.ok, false, JSON.stringify(res));
+      if (!res.ok) assert.equal(res.error, "esh_denied");
+      assert.equal(w.siteCalls.length, callsBefore, "the site must not be called");
+      assert.equal((await w.v4.getGrant("grant-1"))?.uses, 0, "nothing may be spent");
+    }
+
+    // T1 grant on entry_transfer (the tool requires T3).
+    {
+      const w = await makeWorld();
+      await seedSeat(w);
+      await w.v4.registerVerifiedGrant(grant({ tier: "T1", maxUses: 25 }), NOW);
+      const callsBefore = w.siteCalls.length;
+      const res = await w.call(seatIdentity, "entry_transfer", { ...transferArgs, ...grantArgs });
+      assert.equal(res.ok, false, JSON.stringify(res));
+      if (!res.ok) assert.equal(res.error, "esh_denied");
+      assert.equal(w.siteCalls.length, callsBefore, "the destination must not be called");
+      assert.equal((await w.v4.getGrant("grant-1"))?.uses, 0, "nothing may be spent");
+    }
+
+    // T0 grant on entry_inject (the tool requires T3). Without the tier
+    // check this spent a use and walked past the per-request Telegram
+    // approval entry_inject otherwise demands.
+    {
+      const w = await makeWorld();
+      await seedSeat(w);
+      await w.seed("api.example.com", "svc", "password");
+      await w.v4.registerVerifiedGrant(grant({ tier: "T0", maxUses: 50 }), NOW);
+      const injector: InjectorDeps = {
+        injectors: new MemoryInjectorStore(),
+        tickets: new MemoryInjectTicketStore(),
+        rateLimit: new MemoryRateLimitStore(),
+        ledger: w.deps.ledger,
+        cards: w.deps.cards,
+        now: () => NOW,
+      };
+      const { x, y } = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+      await enrollInjector({ name: "browser", public_key_jwk: { kty: "EC", crv: "P-256", x, y } }, injector);
+      const res = await dispatchTool(
+        seatIdentity,
+        "entry_inject",
+        {
+          site: "api.example.com",
+          target_origin: "https://api.example.com",
+          mode: "field",
+          task: "sign in to the service",
+          ...grantArgs,
+        },
+        { ...w.deps, injector },
+      );
+      assert.equal(res.ok, false, JSON.stringify(res));
+      if (!res.ok) assert.equal(res.error, "esh_denied");
+      assert.equal((await w.v4.getGrant("grant-1"))?.uses, 0, "nothing may be spent");
+    }
+  });
+
+  it("required tier: a grant AT the required tier still spends and executes normally", async () => {
+    // T2 grant on an entry-use write (T2 tool): exact tier.
+    const w = await makeWorld();
+    await seedSeat(w);
+    await w.v4.registerVerifiedGrant(grant(), NOW); // the default grant is T2
+    const callsBefore = w.siteCalls.length;
+    expectOk(
+      await w.call(seatIdentity, "entry_use", useArgs(w, {
+        method: "POST",
+        body: { x: 1 },
+        esh_grant_id: "grant-1",
+        esh_session_id: "session-a",
+      })),
+    );
+    assert.equal(w.siteCalls.length, callsBefore + 1);
+    assert.equal((await w.v4.getGrant("grant-1"))?.uses, 1);
+
+    // T3 grant on entry_transfer (T3 tool): exact tier, envelope widened to match.
+    const w2 = await makeWorld();
+    await seedSeat(w2, { maxTier: "T3" });
+    await w2.v4.registerVerifiedGrant(grant({ tier: "T3", maxUses: 5 }), NOW);
+    const calls2 = w2.siteCalls.length;
+    expectOk(
+      await w2.call(seatIdentity, "entry_transfer", {
+        from_site: "api.example.com",
+        to_site: "api.other.example.com",
+        method: "POST",
+        url_path: "/v1/receive",
+        body: { api_key: "{{vault:source}}" },
+        task: "hand the service key to the other service",
+        esh_grant_id: "grant-1",
+        esh_session_id: "session-a",
+      }),
+    );
+    assert.equal(w2.siteCalls.length, calls2 + 1);
+    assert.equal((await w2.v4.getGrant("grant-1"))?.uses, 1);
   });
 
   it("seat-bound ceiling: outside the envelope denies even without a grant; no envelope denies outright", async () => {

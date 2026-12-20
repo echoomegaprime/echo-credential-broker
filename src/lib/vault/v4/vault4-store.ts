@@ -147,6 +147,10 @@ export interface Vault4Store {
     oauthClientId: string;
     grantId: string;
     action: string;
+    /** The minimum ESH tier the call being authorized requires (the
+     * gateway mapping's tier for the tool). Enforced against the grant
+     * inside authorizeAgent: a below-tier grant denies, spending nothing. */
+    requiredTier: string;
     sessionId: string;
     nowMs: number;
     entryId?: string | null;
@@ -409,6 +413,7 @@ class Vault4StoreBase implements Vault4Store {
     oauthClientId: string;
     grantId: string;
     action: string;
+    requiredTier: string;
     sessionId: string;
     nowMs: number;
     entryId?: string | null;
@@ -435,6 +440,7 @@ class Vault4StoreBase implements Vault4Store {
       envelope,
       grant,
       action: args.action,
+      requiredTier: args.requiredTier,
       sessionId: args.sessionId,
       nowMs: args.nowMs,
       entryId: args.entryId ?? null,

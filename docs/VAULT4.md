@@ -151,3 +151,24 @@ still wanted.
 key(s) for step 3; (2) per-seat envelopes (step 5); (3) per-service
 envelopes (step 6); (4) whether the ESH signer adopts the payload-v1
 contract now or grants stay dark while envelopes ship (step 7).
+
+**Phase-2 review fix (2026-12-20):** the independent review found one
+real authorization defect. On the grant path, the tool's required
+minimum tier (the mapping in `esh-gateway.ts`) was never enforced
+against the grant: `authorizeAndSpend` / `authorizeAgent` compared the
+grant's tier only against the envelope ceiling, so a T0 grant
+(cap 50) containing `entry.use` could authorize `entry_inject` (T3)
+and skip the per-request Telegram approval that tool otherwise
+requires. Fixed by threading the mapping's tier through
+`applyEshGate` → `authorizeAndSpend` → `authorizeAgent` as a required
+tier: a grant below it denies (`esh_denied`), spends nothing and
+rescues nothing — the same semantics as every other gate deny, and an
+unknown required tier fails closed. (The no-grant ceiling path already
+enforced the tier via `checkEnvelopeCeiling` and is unchanged.) New
+deny-path tests present below-tier grants to `entry_inject` (T3),
+`entry_transfer` (T3) and an entry-use write (T2) end-to-end through
+the real gateway, plus policy- and store-level checks and exact-tier
+positive controls; the gateway deny test fails against the pre-fix
+policy. Full vault suite after the fix: 997 tests, 988 pass, 1 fail
+(the pre-existing injector list-ordering flake, also failing
+intermittently on the unmodified branch), 8 skipped.

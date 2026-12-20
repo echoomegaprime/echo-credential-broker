@@ -174,6 +174,7 @@ export async function applyEshGate(args: GateArgs): Promise<EshGateOutcome> {
         oauthClientId: identity.client_id,
         grantId: args.grantId,
         action: mapping.action,
+        requiredTier: mapping.tier,
         sessionId: args.sessionId,
         nowMs: args.nowMs,
         entryId: mapping.entryId,
