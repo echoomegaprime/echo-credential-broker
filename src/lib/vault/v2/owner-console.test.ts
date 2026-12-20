@@ -990,6 +990,12 @@ describe("step-up", () => {
         client_id: "oc_managed", client_name: "Managed", redirect_uris: ["http://127.0.0.1:1/cb"], requested_scopes: ["github.read"],
         granted_scopes: ["github.read"], status: "approved", created_at: T0, approved_at: T0, revoked_at: null,
       });
+      const clients = await w.send("GET", "/console/clients", { cookie: l.cookie });
+      assert.match(clients.text, /id="client-oc_managed"/);
+      assert.match(clients.text, /type="button" data-scope-preset="vault.read vault.write"/);
+      assert.match(clients.text, /type="button" data-scope-preset="all"/);
+      assert.match(clients.text, /value="github.read" checked/);
+      assert.doesNotMatch(clients.text, /value="vault.write" checked/);
       const id = await w.seedEntry("stepup.example.com", "a", "api_key", "stepup-test-secret-000001");
       secretsToScan.add("stepup-test-secret-000001");
       const grant = (path: string) => w.grants.add({
@@ -1131,6 +1137,15 @@ describe("the owner identity", () => {
     ["admin_enroll_injector", { name: "test browser", public_key_jwk: INJECTOR_JWK }],
     ["admin_list_injectors", {}],
     ["admin_revoke_injector", { injector_id: "inj_0000000000000000" }],
+    ["admin_vault4_seat_create", { seat_id: "console-seat", oauth_client_id: "oc_console_seat", vouched: true }],
+    ["admin_vault4_seat_vouch", { seat_id: "console-seat", vouched: false }],
+    ["admin_vault4_envelope_set", { seat_id: "console-seat", oauth_client_id: "oc_console_seat", actions: ["entry.use"], max_tier: "T1", entry_ids: [] }],
+    ["admin_vault4_service_envelope_set", { client_id: "workload:console-svc", actions: ["entry.use"], max_uses: 5, window_ms: 3600000 }],
+    ["admin_vault4_service_envelope_revoke", { client_id: "workload:console-svc" }],
+    ["admin_vault4_delivery_create", { entry_id: ENTRY0, node_client_id: "workload:forge", service_name: "console-svc", ttl_ms: 3600000 }],
+    ["admin_vault4_delivery_revoke", { delivery_id: "dlv_missing" }],
+    ["admin_vault4_grant_revoke", { grant_id: "grant-missing" }],
+    ["admin_vault4_seat_revoke", { seat_id: "console-seat" }],
   ];
 
   it("covers every admin_* tool the gateway defines", () => {
@@ -1784,7 +1799,7 @@ describe("migration 0011 on PGlite", () => {
     const dir = new URL("../../../../migrations/", import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
     assert.equal(files.filter((f) => f <= "0011_vault_owner_console.sql").at(-1), "0011_vault_owner_console.sql");
-    assert.equal(files.at(-1), "0014_vault_card_caps.sql");
+    assert.equal(files.at(-1), "0016_vault_service_consumption.sql");
     assert.equal(files.filter((f) => f.startsWith("0011_")).length, 1);
     const { PGlite } = await import("@electric-sql/pglite");
     const all = new PGlite();
