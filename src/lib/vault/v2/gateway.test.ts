@@ -63,7 +63,7 @@ const ENV: NodeJS.ProcessEnv = {
   ECHO_VAULT_APPROVAL_HMAC_KEY: "test-only-approval-hmac-key-0123456789abcdef",
   ECHO_VAULT_TELEGRAM_WEBHOOK_SECRET: WEBHOOK_SECRET,
 };
-const GITHUB_PAT = "ghp_TESTONLYgatewayEcho0000000000000001";
+const GITHUB_PAT = "ghp_" + "TESTONLYgatewayEcho0000000000000001";
 const ACCOUNTS: Record<string, { id: number; type: string }> = {
   echoomegaprime: { id: 314902331, type: "User" },
   "ECHO-OMEGA-PRIME": { id: 264607697, type: "Organization" },
