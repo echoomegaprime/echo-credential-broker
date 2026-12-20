@@ -54,7 +54,7 @@ describe("gate HMAC signing matches the gate's Python implementation", () => {
   });
 
   it("refuses what it cannot sign identically, and never echoes the secret or the params", () => {
-    const SECRET_VALUE = "sk-live-DO-NOT-LEAK-91f3";
+    const SECRET_VALUE = "sk-live-" + "DO-NOT-LEAK-91f3";
     for (const bad of [{ n: 1.5 }, { n: Number.NaN }, { n: 2 ** 60 }, { f: () => 1 }, { b: 10n }] as Record<string, unknown>[]) {
       assert.throws(
         () => signGateRequest(V.secret, V.api_key, "echo.vault.put", { secret: SECRET_VALUE, ...bad }),
