@@ -2,12 +2,13 @@
  * ESH grant verifier tests. The positive vector is REAL: generated with
  * OpenSSH ssh-keygen (-Y sign, namespace "echo-vault-esh-grant") over the
  * canonical payload of the synthetic grant below, and independently
- * confirmed with `ssh-keygen -Y verify` before being embedded here. The
+ * confirmed with `ssh-keygen -Y verify` before being recorded in esh-verifier.vectors.json. The
  * keypair is a throwaway test key created for this fixture; it signs
  * nothing real and its private half was never committed.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { createEshGrantVerifier, eshGrantPayload, parseEd25519PublicKey } from "./esh-verifier.ts";
 import type { EshGrant } from "./vault4-policy.ts";
 
@@ -15,12 +16,9 @@ const SIGNER_PUB =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJneWmWUODCohW9SwvRy7gYs48mWCMKJW1qtPxeaChfk synthetic-esh-test-signer";
 const OTHER_PUB =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJneWmWUODCohW9SwvRy7gYs48mWCMKJW1qtPxeaChfl synthetic-other-key";
-const SIGNATURE = `-----BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgmd5aZZQ4MKiFb1LC9HLuBizjyZ
-YIwolbWq0/F5oKF+QAAAAUZWNoby12YXVsdC1lc2gtZ3JhbnQAAAAAAAAABnNoYTUxMgAA
-AFMAAAALc3NoLWVkMjU1MTkAAABANOZgP8QA+p9zU5B7/QSvrKPQ9BY9jNLuZ7rmEQOkYE
-6iaiHjiDLI1KrdhsvJjXpgMaQYyBJzVw42efgjLE9/Bg==
------END SSH SIGNATURE-----`;
+type Vectors = { signature: string };
+const V = JSON.parse(readFileSync(new URL("./esh-verifier.vectors.json", import.meta.url), "utf8")) as Vectors;
+const SIGNATURE = V.signature;
 
 const grant = (o: Partial<EshGrant> = {}): EshGrant => ({
   grantId: "grant-vector-1",
