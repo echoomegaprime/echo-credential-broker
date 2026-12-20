@@ -110,6 +110,11 @@ const GLUE_SCRIPT =
   ".then(function(r){var y={response:r};for(var p in x){y[p]=x[p];}return post(base+'/verify',y,c);})" +
   ".then(function(v){if(!v.ok){throw new Error(v.error||'failed');}say(b,'Done.');window.location.assign(b.getAttribute('data-next')||'/console');})" +
   ".catch(function(e){b.disabled=false;say(b,'Failed: '+(e&&e.message?e.message:'error'),true);});}" +
+  "document.querySelectorAll('[data-scope-preset]').forEach(function(b){" +
+  "b.addEventListener('click',function(){var preset=b.getAttribute('data-scope-preset');" +
+  "b.form.querySelectorAll('input[name=scope]').forEach(function(box){" +
+  "box.checked=preset==='all'||preset.split(' ').indexOf(box.value)!==-1;" +
+  "});});});" +
   "var bs=document.querySelectorAll('[data-webauthn]');for(var i=0;i<bs.length;i++){(function(b){b.addEventListener('click',function(ev){ev.preventDefault();run(b);});})(bs[i]);}" +
   "})();";
 
@@ -424,8 +429,14 @@ async function clientsPage(v: View): Promise<Response> {
     ).join("");
     const actions =
       c.status === "approved"
-        ? `<details><summary>Manage ${txt(c.client_name)}</summary>` +
-          postForm(v.s, "/clients/scopes", hidden("client_id", id) + `<fieldset><legend>Granted scopes</legend>${boxes}</fieldset>`, "Set scopes") +
+        ? `<details id="client-${e(id)}"><summary>Manage ${txt(c.client_name)}</summary>` +
+          postForm(v.s, "/clients/scopes", hidden("client_id", id) +
+            `<fieldset><legend>Access for ${txt(id)}</legend>` +
+            '<p>Replace the selection, then adjust individual permissions before saving.</p>' +
+            '<button type="button" data-scope-preset="vault.read">Vault read only</button> ' +
+            '<button type="button" data-scope-preset="vault.read vault.write">Vault read and write</button> ' +
+            '<button type="button" data-scope-preset="all">Select all services and permissions</button>' +
+            `${boxes}</fieldset>`, "Set scopes") +
           postForm(v.s, "/clients/revoke", hidden("client_id", id), "Revoke client", "danger") +
           `</details>`
         : "";
@@ -438,7 +449,9 @@ async function clientsPage(v: View): Promise<Response> {
     ];
   });
   const body =
-    stepUpPanel(v.s, `${CONSOLE_BASE}/clients`) + unavailable(result) + table("OAuth clients", ["Client", "Status", "Granted scopes", "Registered", "Actions"], rows);
+    stepUpPanel(v.s, `${CONSOLE_BASE}/clients`) +
+    "<p>Verify the client ID before changing access. A shared client ID affects every AI using it. Selecting all allows writes across services. Owner approvals and credential restrictions still apply.</p>" +
+    unavailable(result) + table("OAuth clients", ["Client", "Status", "Granted scopes", "Registered", "Actions"], rows);
   return page({ title: "Clients", body, session: v.s, notice: v.notice, status: v.status, script: true });
 }
 
@@ -699,7 +712,7 @@ interface Action {
 const FORM_ACTIONS: Readonly<Record<string, Action>> = {
   "/clients/scopes": {
     run: async (v, f, form) =>
-      noticeOf(await call(v, "admin_set_client_scopes", { client_id: f("client_id"), scopes: form.getAll("scope") }), "Scopes updated."),
+      noticeOf(await call(v, "admin_set_client_scopes", { client_id: f("client_id"), scopes: form.getAll("scope") }), "Scopes updated. Reconnect this client to request newly granted permissions."),
     render: clientsPage,
   },
   "/clients/revoke": {

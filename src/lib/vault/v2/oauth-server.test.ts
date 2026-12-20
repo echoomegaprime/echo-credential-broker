@@ -6,6 +6,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { MemoryOAuthStore, SqlOAuthStore, type OAuthStore } from "./oauth-store.ts";
 import {
   CODE_TTL_MS,
+  REFRESH_TOKEN_TTL_MS,
+  RESOURCE_SCOPES,
   SUPPORTED_SCOPES,
   configureOAuth,
   handleAuthorizationServerMetadata,
@@ -23,7 +25,7 @@ import {
   type ClientApprovalStatus,
   type OwnerApprover,
 } from "./oauth-server.ts";
-import { authenticateRequest, listClients, revokeClient } from "./identity.ts";
+import { authenticateRequest, listClients, revokeClient, setClientScopes } from "./identity.ts";
 import { MemoryRateLimitStore, RATE_LIMIT_KEY_PATTERN, setDefaultRateLimitStore, type RateLimitStore } from "./rate-limit-store.ts";
 
 // Failed-attempt counts default to the shared SQL store; this file runs them in memory.
@@ -307,7 +309,10 @@ describe("metadata documents", () => {
       "vault.read",
       "vault.write",
       "audit.read",
+      // Consent scope the AS can grant with owner approval (Vault 4.0).
+      "offline_access",
     ]);
+    assert.deepEqual(md.scopes_supported, [...SUPPORTED_SCOPES]);
     assert.equal(md.authorization_response_iss_parameter_supported, true);
   });
 
@@ -318,7 +323,9 @@ describe("metadata documents", () => {
     assert.equal(md.resource, RESOURCE);
     assert.deepEqual(md.authorization_servers, [BASE]);
     assert.deepEqual(md.bearer_methods_supported, ["header"]);
-    assert.deepEqual(md.scopes_supported, [...SUPPORTED_SCOPES]);
+    // Resource scopes only: offline_access is AS consent, not privilege here.
+    assert.deepEqual(md.scopes_supported, [...RESOURCE_SCOPES]);
+    assert.ok(!(md.scopes_supported as string[]).includes("offline_access"));
   });
 
   it("answers CORS preflight without credentials", () => {
@@ -562,6 +569,9 @@ describe("authorization endpoint", () => {
     const { challenge } = pkce();
     const res = await authorize(authParams(clientId, challenge, { scope: "github.read github.write" }));
     assert.equal(res.status, 200);
+    const page = await res.text();
+    assert.match(page, /Outside the current grant: github.write/);
+    assert.ok(page.includes("/console/clients#client-" + encodeURIComponent(clientId)));
     const last = h.approver.requests.at(-1);
     assert.equal(last?.is_new_client, false);
     assert.deepEqual(last?.requested_scopes, ["github.read"]);
@@ -891,6 +901,147 @@ describe("token endpoint: failed-attempt limits live in the shared store", () =>
 });
 
 // ---------------------------------------------------------------------------
+// offline_access (Vault 4.0): never expire unless revoked, strict rotation
+// ---------------------------------------------------------------------------
+
+describe("offline_access", () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = setup();
+  });
+  const DAY = 24 * 60 * 60 * 1000;
+  const refresh = (clientId: string, refreshToken: string, extra: Record<string, string> = {}) =>
+    token({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, ...extra });
+
+  it("owner-approved offline family refreshes long past 30 days; access stays 1h and scope-free of it", async () => {
+    const { clientId, tokens } = await fullFlow(h, { scope: "vault.read offline_access" });
+    // The owner saw it in the approval request, and it is in the grant.
+    assert.deepEqual(h.approver.requests.at(-1)?.requested_scopes, ["vault.read", "offline_access"]);
+    assert.deepEqual((await h.store.getClient(clientId))?.granted_scopes, ["vault.read", "offline_access"]);
+    assert.equal(tokens.scope, "vault.read offline_access");
+    assert.equal(tokens.expires_in, 3600);
+    // No resource privilege: identity and the stored access row lack it.
+    assert.deepEqual((await authenticateRequest(bearer(tokens.access_token)))?.scopes, ["vault.read"]);
+    const rows = (h.store as MemoryOAuthStore).snapshot().tokens;
+    assert.deepEqual(rows.find((t) => t.kind === "access")?.scopes, ["vault.read"]);
+    assert.deepEqual(rows.find((t) => t.kind === "refresh")?.scopes, ["vault.read", "offline_access"]);
+
+    // Past the stored expiry AND the purge retention, then a long idle gap:
+    // no absolute or idle family expiry is consulted, and the purge spares it.
+    h.clock.advance(REFRESH_TOKEN_TTL_MS + 2 * DAY);
+    const second = await tokenJson(await refresh(clientId, tokens.refresh_token));
+    assert.equal(second.scope, "vault.read offline_access");
+    h.clock.advance(400 * DAY);
+    const third = await tokenJson(await refresh(clientId, second.refresh_token));
+    assert.deepEqual((await authenticateRequest(bearer(third.access_token)))?.scopes, ["vault.read"]);
+    // Access tokens are not immortal.
+    h.clock.advance(60 * 60 * 1000 + 1);
+    assert.equal(await authenticateRequest(bearer(third.access_token)), null);
+  });
+
+  it("a family without offline_access still expires at 30 days", async () => {
+    const { clientId, tokens } = await fullFlow(h, { scope: "vault.read" });
+    h.clock.advance(REFRESH_TOKEN_TTL_MS + 1);
+    const res = await refresh(clientId, tokens.refresh_token);
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { error_description: string }).error_description, "refresh token expired");
+  });
+
+  it("strict reuse: replaying a just-rotated offline token revokes the family (no grace window)", async () => {
+    const { clientId, tokens } = await fullFlow(h, { scope: "vault.read offline_access" });
+    const second = await tokenJson(await refresh(clientId, tokens.refresh_token));
+    h.clock.advance(1000); // inside PR #30's proposed 30s grace — still reuse here
+    assert.equal((await refresh(clientId, tokens.refresh_token)).status, 400);
+    assert.equal(await authenticateRequest(bearer(second.access_token)), null);
+    assert.equal((await refresh(clientId, second.refresh_token)).status, 400);
+  });
+
+  it("revocation is immediate for offline families: family revoke and client revoke", async () => {
+    const a = await fullFlow(h, { scope: "vault.read offline_access" });
+    assert.equal((await revoke({ token: a.tokens.refresh_token, client_id: a.clientId })).status, 200);
+    assert.equal(await authenticateRequest(bearer(a.tokens.access_token)), null, "not at access-token lapse");
+    assert.equal((await refresh(a.clientId, a.tokens.refresh_token)).status, 400);
+
+    const b = await fullFlow(h, { scope: "vault.read offline_access" });
+    await revokeClient(b.clientId);
+    assert.equal(await authenticateRequest(bearer(b.tokens.access_token)), null);
+    h.clock.advance(90 * DAY);
+    assert.equal((await refresh(b.clientId, b.tokens.refresh_token)).status, 400);
+  });
+
+  it("refresh cannot widen into offline_access, even after the owner grants it to the client", async () => {
+    const { clientId, tokens } = await fullFlow(h, { scope: "vault.read" });
+    await setClientScopes(clientId, ["vault.read", "offline_access"]);
+    const wider = await refresh(clientId, tokens.refresh_token, { scope: "vault.read offline_access" });
+    assert.equal(wider.status, 400);
+    assert.equal(((await wider.json()) as { error: string }).error, "invalid_scope");
+    // The old family also stays on the clock when refreshed without a scope.
+    const rotated = await tokenJson(await refresh(clientId, tokens.refresh_token));
+    assert.equal(rotated.scope, "vault.read");
+    h.clock.advance(REFRESH_TOKEN_TTL_MS + 1);
+    assert.equal((await refresh(clientId, rotated.refresh_token)).status, 400);
+  });
+
+  it("unapproved offline_access is never issued: defaults, registration, and re-authorize", async () => {
+    // Registered with it, but /authorize asks for nothing: fallback strips it.
+    const clientId = await registerClient({ scope: "vault.read offline_access" });
+    const c = await obtainCode(h, { clientId });
+    assert.deepEqual(h.approver.requests.at(-1)?.requested_scopes, ["vault.read"]);
+    const tokens = await tokenJson(
+      await token({ grant_type: "authorization_code", code: c.code, code_verifier: c.verifier, client_id: clientId }),
+    );
+    assert.equal(tokens.scope, "vault.read");
+    assert.deepEqual((await h.store.getClient(clientId))?.granted_scopes, ["vault.read"]);
+
+    // Now approved without it: asking at /authorize cannot widen the grant,
+    // and the owner is not even shown a scope they never granted.
+    const again = await obtainCode(h, { clientId, scope: "vault.read offline_access" });
+    assert.deepEqual(h.approver.requests.at(-1)?.requested_scopes, ["vault.read"]);
+    const againTokens = await tokenJson(
+      await token({ grant_type: "authorization_code", code: again.code, code_verifier: again.verifier, client_id: clientId }),
+    );
+    assert.equal(againTokens.scope, "vault.read");
+    assert.deepEqual((await h.store.getClient(clientId))?.granted_scopes, ["vault.read"]);
+
+    // No scope anywhere: read-only defaults, no offline_access.
+    const plain = await fullFlow(h);
+    assert.ok(!plain.tokens.scope.split(" ").includes("offline_access"));
+    assert.ok(!((await h.store.getClient(plain.clientId))?.granted_scopes ?? []).includes("offline_access"));
+
+    // offline_access alone is not a grant.
+    const lone = await registerClient({ client_name: "Lone" });
+    assert.equal((await authorize(authParams(lone, pkce().challenge, { scope: "offline_access" }))).status, 400);
+  });
+
+  it("owner-set offline_access works on a fresh authorization; withdrawal puts the family back on the clock", async () => {
+    const { clientId } = await fullFlow(h, { scope: "vault.read" });
+    await setClientScopes(clientId, ["vault.read", "offline_access"]);
+    const c = await obtainCode(h, { clientId, scope: "vault.read offline_access" });
+    const tokens = await tokenJson(
+      await token({ grant_type: "authorization_code", code: c.code, code_verifier: c.verifier, client_id: clientId }),
+    );
+    assert.equal(tokens.scope, "vault.read offline_access");
+    h.clock.advance(90 * DAY);
+    const rotated = await tokenJson(await refresh(clientId, tokens.refresh_token));
+
+    // Owner withdraws consent: the next rotation drops it for good...
+    await setClientScopes(clientId, ["vault.read"]);
+    const back = await tokenJson(await refresh(clientId, rotated.refresh_token));
+    assert.equal(back.scope, "vault.read");
+    await setClientScopes(clientId, ["vault.read", "offline_access"]); // re-grant cannot resurrect it
+    h.clock.advance(REFRESH_TOKEN_TTL_MS + 1);
+    assert.equal((await refresh(clientId, back.refresh_token)).status, 400);
+
+    // ...and withdrawal after the stored expiry denies the refresh outright.
+    h = setup();
+    const other = await fullFlow(h, { scope: "vault.read offline_access" });
+    h.clock.advance(90 * DAY);
+    await setClientScopes(other.clientId, ["vault.read"]);
+    assert.equal((await refresh(other.clientId, other.tokens.refresh_token)).status, 400);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Revocation + owner kill switch
 // ---------------------------------------------------------------------------
 
@@ -1046,5 +1197,19 @@ describe("SqlOAuthStore over PGlite with migrations/0002_vault_oauth.sql", () =>
         [`eva_${"C".repeat(43)}`, client.client_id, RESOURCE],
       ),
     );
+  });
+
+  it("offline_access needs no schema change: jsonb scopes carry it and the SQL purge spares the family", async () => {
+    const h = setup({}, store);
+    const { clientId, tokens } = await fullFlow(h, { scope: "vault.read offline_access" });
+    // Past stored expires_at + purge retention; handleToken purges first.
+    h.clock.advance(REFRESH_TOKEN_TTL_MS + 30 * 24 * 60 * 60 * 1000);
+    const rotated = await tokenJson(
+      await token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId }),
+    );
+    assert.deepEqual((await authenticateRequest(bearer(rotated.access_token)))?.scopes, ["vault.read"]);
+    // The used row survived the purge too, so replay is still reuse.
+    assert.equal((await token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId })).status, 400);
+    assert.equal(await authenticateRequest(bearer(rotated.access_token)), null);
   });
 });

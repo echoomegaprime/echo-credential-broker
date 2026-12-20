@@ -142,6 +142,10 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   "openai.api.read": { tier: 0, access: "read" },
   "stripe.api.read": { tier: 0, access: "read" },
   "xai.api.read": { tier: 0, access: "read" },
+  // Vault 4.0: presenting a signed ESH grant for registration. The
+  // signature is the authority; registration binds the grant to the
+  // presenting client and can never reset a spent cap.
+  "vault.esh.grant.register": { tier: 1, access: "write" },
   // Tier 1 — reversible writes in scope
   "github.branch.create": { tier: 1, access: "write" },
   "github.contents.write": { tier: 1, access: "write", resolveTier: contentsWriteTier },

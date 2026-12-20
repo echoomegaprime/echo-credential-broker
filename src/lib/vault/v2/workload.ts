@@ -14,7 +14,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { ClientIdentity } from "./contracts.ts";
-import { SUPPORTED_SCOPES } from "./oauth-server.ts";
+import { RESOURCE_SCOPES } from "./oauth-server.ts";
 import { log } from "../log.ts";
 
 interface WorkloadEntry {
@@ -46,7 +46,9 @@ function loadEntries(env: NodeJS.ProcessEnv): WorkloadEntry[] {
     cache = { path, mtimeMs, entries: [] };
     return [];
   }
-  const supported = new Set<string>(SUPPORTED_SCOPES);
+  // Resource scopes only: offline_access is an OAuth consent scope, never
+  // privilege on a workload token.
+  const supported = new Set<string>(RESOURCE_SCOPES);
   const entries: WorkloadEntry[] = [];
   if (Array.isArray(parsed)) {
     for (const raw of parsed) {

@@ -52,6 +52,8 @@ import {
   type SessionRecord,
 } from "./owner-console-store.ts";
 import { bootstrapCodeHash, BOOTSTRAP_CODE_PATTERN, mintOwnerIdentity, ownerClientId } from "./owner-identity.ts";
+import { ownerAssertionForSession, recordOwnerStepUp } from "../v4/owner-assertions.ts";
+import { adminVault4Deps, defaultVault4Deps } from "../v4/defaults.ts";
 import {
   getDefaultRateLimitStore,
   rateLimitKey,
@@ -587,10 +589,11 @@ export async function finishLogin(
   }
   const owner = ownerClientId(result.passkey.credential_id);
   const token = randomBytes(32).toString("base64url");
+  const sessionId = randomBytes(16).toString("hex");
   await c.store.pruneSessions(c.now, SESSION_IDLE_MS).catch(() => undefined);
   await audit(c, { client_id: owner, event: "login" }, true);
   await c.store.insertSession({
-    id: randomBytes(16).toString("hex"),
+    id: sessionId,
     token_hash: sessionTokenHash(token),
     credential_id: result.passkey.credential_id,
     created_at: c.now,
@@ -601,6 +604,8 @@ export async function finishLogin(
     revoked_at: null,
     user_agent: sanitizeDisplayText(meta.userAgent ?? "", 200),
   });
+  // The login assertion counts as a step-up; record it for Vault 4 admin.
+  recordOwnerStepUp(sessionId, owner, c.now);
   return { ok: true, token, owner_id: owner };
 }
 
@@ -673,6 +678,8 @@ export async function finishStepUp(s: ConsoleSession, response: unknown, deps: C
   }
   await audit(c, { client_id: s.identity.client_id, event: "stepup" }, true);
   await c.store.markStepUp(s.session.id, c.now);
+  // Vault 4 admin verifies owner assertions against this record.
+  recordOwnerStepUp(s.session.id, s.identity.client_id, c.now);
   return { ok: true };
 }
 
@@ -776,6 +783,17 @@ export const CONSOLE_TOOLS: ReadonlySet<string> = new Set([
   "admin_enroll_injector",
   "admin_list_injectors",
   "admin_revoke_injector",
+  // Vault 4.0 owner admin (seat identities, envelopes, service envelopes,
+  // node deliveries). All require a fresh WebAuthn step-up (below).
+  "admin_vault4_seat_create",
+  "admin_vault4_seat_vouch",
+  "admin_vault4_seat_revoke",
+  "admin_vault4_envelope_set",
+  "admin_vault4_grant_revoke",
+  "admin_vault4_service_envelope_set",
+  "admin_vault4_service_envelope_revoke",
+  "admin_vault4_delivery_create",
+  "admin_vault4_delivery_revoke",
 ]);
 
 /** Destructive calls: a WebAuthn assertion for this session in the last STEP_UP_MS is required. */
@@ -786,6 +804,15 @@ export function toolNeedsStepUp(tool: string, args: Record<string, unknown>): bo
     case "admin_revoke_client":
     case "admin_set_client_scopes":
     case "admin_rotate_entry":
+    case "admin_vault4_seat_create":
+    case "admin_vault4_seat_vouch":
+    case "admin_vault4_seat_revoke":
+    case "admin_vault4_envelope_set":
+    case "admin_vault4_grant_revoke":
+    case "admin_vault4_service_envelope_set":
+    case "admin_vault4_service_envelope_revoke":
+    case "admin_vault4_delivery_create":
+    case "admin_vault4_delivery_revoke":
     case "admin_enroll_injector": // creates a party that can receive credentials (sealed, after an approval)
       return true;
     case "admin_set_rotation":
@@ -819,5 +846,15 @@ export async function runOwnerTool(
   if (toolNeedsStepUp(tool, args) && !(await requireStepUp(c, s, "stepup.required", `tool:${tool}`))) {
     return { ok: false, error: "step_up_required" };
   }
-  return dispatchTool(s.identity, tool, args, deps.gateway ?? {});
+  const gatewayDeps: GatewayDeps = { ...(deps.gateway ?? {}) };
+  if (!gatewayDeps.vault4) {
+    // Vault 4 admin verifies against the step-up recorded for THIS
+    // session (finishLogin / finishStepUp); no record, no admin.
+    const base = defaultVault4Deps() ?? adminVault4Deps();
+    gatewayDeps.vault4 = {
+      ...base,
+      ownerAssertionFor: (identity) => ownerAssertionForSession(s.session.id, identity.client_id),
+    };
+  }
+  return dispatchTool(s.identity, tool, args, gatewayDeps);
 }
