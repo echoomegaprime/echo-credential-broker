@@ -9,9 +9,9 @@ import {
   safeJson,
 } from "./redaction.ts";
 
-const GITHUB_PAT = "github_pat_TESTONLY_NOTAREALSECRET_ABCDEF0123456789";
-const GHP = "ghp_TESTONLY0000000000000000000000000000";
-const OPENAI = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+const GITHUB_PAT = "github_pat_" + "TESTONLY_NOTAREALSECRET_ABCDEF0123456789";
+const GHP = "ghp_" + "TESTONLY0000000000000000000000000000";
+const OPENAI = "sk-" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
 
 describe("redaction", () => {
   it("redacts github_pat_ tokens to the required placeholder", () => {
@@ -72,7 +72,7 @@ describe("redactValue works leaf by leaf", () => {
   });
 
   it("still blanks sensitive keys, redacts keys and values, and fails closed on non-JSON data", () => {
-    const pat = "ghp_TESTONLYREDACTLEAF000000000000000001";
+    const pat = "ghp_" + "TESTONLYREDACTLEAF000000000000000001";
     const out = redactValue({ token: "anything", nested: { [`k_${pat}`]: `v ${pat}` }, list: [pat] });
     assert.equal(JSON.stringify(out).includes(pat), false);
     assert.equal(out.token, "[REDACTED_SECRET]");

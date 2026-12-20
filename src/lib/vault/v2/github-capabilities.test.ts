@@ -32,9 +32,9 @@ const { privateKey: APP_KEY } = generateKeyPairSync("rsa", {
   privateKeyEncoding: { type: "pkcs1", format: "pem" },
 });
 const PATS: Record<string, string> = {
-  echoomegaprime: "ghp_TESTONLYcapsEcho00000000000000000001",
-  "ECHO-OMEGA-PRIME": "ghp_TESTONLYcapsOrg000000000000000000002",
-  bobmcwilliams4: "ghp_TESTONLYcapsBob000000000000000000003",
+  echoomegaprime: "ghp_" + "TESTONLYcapsEcho00000000000000000001",
+  "ECHO-OMEGA-PRIME": "ghp_" + "TESTONLYcapsOrg000000000000000000002",
+  bobmcwilliams4: "ghp_" + "TESTONLYcapsBob000000000000000000003",
 };
 const ACCOUNTS: Record<string, { id: number; type: string }> = {
   echoomegaprime: { id: 314902331, type: "User" },

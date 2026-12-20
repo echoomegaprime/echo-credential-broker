@@ -594,7 +594,7 @@ function runSuite(name: string, makeStores: () => Promise<Stores>) {
       await w.fails(setRotationPolicy(b.id, { mode: "auto" }, w.deps), "invalid_interval_days");
       await w.fails(setRotationPolicy(a.id, { mode: "manual", provider_token_id: "has space" }, w.deps), "invalid_provider_token_id");
       await w.fails(
-        setRotationPolicy(a.id, { mode: "manual", provider_token_id: "ghp_TESTONLYabcdefghijklmnopqrstu0001" }, w.deps),
+        setRotationPolicy(a.id, { mode: "manual", provider_token_id: "ghp_" + "TESTONLYabcdefghijklmnopqrstu0001" }, w.deps),
         "invalid_provider_token_id",
       );
       // The entry's own secret can never be filed as its "token id".

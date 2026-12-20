@@ -932,7 +932,7 @@ describe("in-chat card: nothing third-party handles the typed value", () => {
 // ------------------------------------------------------------------ the Telegram path is unchanged
 
 describe("in-chat card: the Telegram link path is byte-for-byte what it was before this branch", () => {
-  const golden = JSON.parse(readFileSync(new URL("./telegram-transcript.golden.json", import.meta.url), "utf8")) as { both: unknown; telegram: unknown };
+  const golden = JSON.parse(readFileSync(new URL("./telegram-transcript.fixture.json", import.meta.url), "utf8")) as { both: unknown; telegram: unknown };
   const base = { TELEGRAM_BOT_TOKEN: ENV.TELEGRAM_BOT_TOKEN, ECHO_VAULT_APPROVER_TELEGRAM_ID: ENV.ECHO_VAULT_APPROVER_TELEGRAM_ID, ECHO_VAULT_PUBLIC_URL: ORIGIN };
 
   it("golden transcript was captured on main and holds the whole flow, without the typed value", () => {

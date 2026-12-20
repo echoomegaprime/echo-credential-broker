@@ -3,7 +3,7 @@
  * observable: the MCP results the agent receives, the Telegram payload, the card page's responses,
  * and every stored row (entries, cards, ledger, vault backend).
  *
- * It uses only APIs that existed before the in-chat card. `telegram-transcript.golden.json` was produced by
+ * It uses only APIs that existed before the in-chat card. `telegram-transcript.fixture.json` was produced by
  * running this exact function on `main` (before the in-chat card); chat-card.test.ts replays it on this branch
  * and requires byte-for-byte equality for ECHO_VAULT_CARD_DELIVERY unset ("both", which is also what a host
  * with no UI support gets) and "telegram". Random ids, tokens and times are replaced by stable placeholders.
