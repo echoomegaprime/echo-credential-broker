@@ -94,7 +94,7 @@ The widget is a static page produced by the vault (`resources/read`). It contain
 
 ## The Telegram path is unchanged
 
-For `ECHO_VAULT_CARD_DELIVERY=telegram`, and for a host that does not render MCP Apps (which can only be the default `both`, since the server cannot tell), the Telegram flow is byte-for-byte what it was on `main`: the `entry_request_card` and `entry_card_status` results, the Telegram message, the card page's GET and POST responses and headers, and the stored entry, card, ledger and vault rows. `telegram-transcript.golden.json` was produced by running `telegram-transcript.ts` on `main`; the test replays it on this branch and compares the serialised result. In `chat` delivery only, the request result gains a `delivery` key and different `next` text, and no Telegram message is sent. The tool descriptions and `_meta.ui` in `tools/list` are the declaration of the feature and do differ from `main`.
+For `ECHO_VAULT_CARD_DELIVERY=telegram`, and for a host that does not render MCP Apps (which can only be the default `both`, since the server cannot tell), the Telegram flow is byte-for-byte what it was on `main`: the `entry_request_card` and `entry_card_status` results, the Telegram message, the card page's GET and POST responses and headers, and the stored entry, card, ledger and vault rows. `telegram-transcript.fixture.json` was produced by running `telegram-transcript.ts` on `main`; the test replays it on this branch and compares the serialised result. In `chat` delivery only, the request result gains a `delivery` key and different `next` text, and no Telegram message is sent. The tool descriptions and `_meta.ui` in `tools/list` are the declaration of the feature and do differ from `main`.
 
 ## Settings
 
