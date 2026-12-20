@@ -20,7 +20,12 @@ function clientApprovalSummary(r: ClientApprovalRequest): string {
   // client_name is self-asserted by the registering client, so the redirect host leads.
   const verb = r.is_new_client === false ? "Reconnect" : "New connection";
   const scopes = r.requested_scopes.length ? r.requested_scopes.join(", ") : "no scopes";
-  return `${verb} from ${r.redirect_host} calling itself "${r.client_name}" wants: ${scopes}`;
+  // Plain words before the owner taps: offline_access is the one scope whose
+  // effect is time, not access.
+  const offline = r.requested_scopes.includes("offline_access")
+    ? " — offline_access means this connection does not expire; it stays live until you revoke it"
+    : "";
+  return `${verb} from ${r.redirect_host} calling itself "${r.client_name}" wants: ${scopes}${offline}`;
 }
 
 /** OwnerApprover backed by the request-bound Telegram approvals. */
