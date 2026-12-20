@@ -177,11 +177,15 @@ import { anchorHead, newestAnchorVerdict, verifyAnchorLine, type AnchorDeps } fr
 import {
   enforceRateLimits,
   evaluatePolicy,
+  evaluatePolicyWithRateLimits,
   lookupCapability,
   requiredScope,
   type EvaluateOptions,
   type PolicyRule,
 } from "./policy-engine.ts";
+import { Denied, type EshGrant, type OwnerAssertion } from "../v4/vault4-policy.ts";
+import { applyEshGate, eshMappingFor, type Vault4GatewayDeps } from "../v4/esh-gateway.ts";
+import { defaultVault4Deps } from "../v4/defaults.ts";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -244,6 +248,13 @@ export interface GatewayDeps {
   console?: BootstrapDeps;
   /** entry_inject / admin_*_injector wiring (injector registry, ticket store). */
   injector?: InjectorDeps;
+  /**
+   * Vault 4.0 wiring (v4/esh-gateway.ts): ESH seat identities + owner
+   * envelopes + capped grants, service envelopes, node deliveries.
+   * Default: defaultVault4Deps() — the layer is off unless
+   * ECHO_VAULT_V4_ENABLED=1 (v4/defaults.ts).
+   */
+  vault4?: Vault4GatewayDeps;
 }
 
 /** Consent-grant TTL and use cap from the environment (change #1). */
@@ -278,6 +289,15 @@ const APPROVAL_ID_PROP = {
   description:
     "Only when retrying after an `approval_required` result: the approval_id it returned. Send the SAME arguments; the approval is single-use and bound to them.",
 } as const;
+const ESH_GRANT_ID_PROP = {
+  type: "string",
+  description:
+    "Vault 4.0: the id of a registered ESH grant (see esh_grant_present) authorizing this call inside the owner's envelope for your seat. Verified and spent by the broker; a failed check denies the call.",
+} as const;
+const ESH_SESSION_ID_PROP = {
+  type: "string",
+  description: "Vault 4.0: the ESH session id the presented grant is bound to. Required with esh_grant_id.",
+} as const;
 const CREDENTIAL_REF_PROP = {
   type: "string",
   description: "Opaque vault://<provider>/<account> reference. Never a secret value.",
@@ -291,7 +311,7 @@ const ENTRY_USE_CONTENT_TYPES = ["application/json", "application/x-www-form-url
 function schema(properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
   return {
     type: "object",
-    properties: { ...properties, approval_id: APPROVAL_ID_PROP },
+    properties: { ...properties, approval_id: APPROVAL_ID_PROP, esh_grant_id: ESH_GRANT_ID_PROP, esh_session_id: ESH_SESSION_ID_PROP },
     required,
     additionalProperties: false,
   };
@@ -303,7 +323,7 @@ const PROXY_NOTE =
 export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "vault_status",
-    description: "Broker status and invariant. Tier 0, scope vault.read. Never returns secrets.",
+    description: "Use entry_store.total for non-deleted Vault entries. Legacy credential_count counts provider cache references only. Counts overlap and must not be added. Master Vault total unknown. Tier 0, scope vault.read.",
     inputSchema: schema({}),
   },
   {
@@ -777,6 +797,114 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
     name: "credential_revoke",
     description: "Tier 3: always refused. Revoking a credential is a human-only operation on the canonical vault.",
     inputSchema: schema({ credential_ref: CREDENTIAL_REF_PROP }),
+  },
+  {
+    name: "esh_grant_present",
+    description:
+      "Vault 4.0: present an ESH grant the owner issued to YOUR seat (the grant's oauth_client_id must be your own client id). The broker verifies its OpenSSH signature against the trusted ESH signer keys and registers it unspent; a grant id can never be re-registered or reset. Then call the authorized tools with esh_grant_id + esh_session_id. The signature is a signature, not a secret; no credential material is involved. Tier 1, scope vault.write.",
+    inputSchema: schema(
+      {
+        grant_id: { type: "string", description: "The grant's id, as issued by ESH." },
+        seat_id: { type: "string", description: "Your ESH seat id." },
+        oauth_client_id: { type: "string", description: "Must equal your authenticated client id." },
+        session_id: { type: "string", description: "The ESH session the grant is bound to." },
+        actions: { type: "array", description: "Agent actions the grant covers (subset of metadata.read, counts.read, card.request, entry.use, audit.read).", items: { type: "string" } },
+        tier: { type: "string", description: "ESH tier: T0, T1, T2, T3 or irreversible.", enum: ["T0", "T1", "T2", "T3", "irreversible"] },
+        issued_at: { type: "integer", description: "Grant issuance time, epoch milliseconds." },
+        expires_at: { type: "integer", description: "Grant expiry, epoch milliseconds; at most 7 days after issuance." },
+        max_uses: { type: "integer", description: "Finite use cap for the tier (T0 50, T1 25, T2 10, T3 5, irreversible 3)." },
+        entry_ids: { type: "array", description: "Optional entry allow-list; omit for an unscoped grant.", items: { type: "string" } },
+        signature: { type: "string", description: "The armored OpenSSH (SSHSIG) signature over the grant, as issued by ESH." },
+      },
+      ["grant_id", "seat_id", "oauth_client_id", "session_id", "actions", "tier", "issued_at", "expires_at", "max_uses", "signature"],
+    ),
+  },
+  {
+    name: "admin_vault4_seat_create",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): bind an ESH seat id to one OAuth client id (Vault 4.0). One client per seat and one seat per client; a shared client can never share a seat's grants. Any other caller is refused.",
+    inputSchema: schema(
+      {
+        seat_id: { type: "string" },
+        oauth_client_id: { type: "string" },
+        vouched: { type: "boolean", description: "Whether the seat is vouched at creation." },
+      },
+      ["seat_id", "oauth_client_id", "vouched"],
+    ),
+  },
+  {
+    name: "admin_vault4_seat_vouch",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): set a Vault 4.0 seat's vouched flag. An unvouched seat's grants cannot spend.",
+    inputSchema: schema({ seat_id: { type: "string" }, vouched: { type: "boolean" } }, ["seat_id", "vouched"]),
+  },
+  {
+    name: "admin_vault4_seat_revoke",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): revoke a Vault 4.0 seat identity. Its grants stop spending at once.",
+    inputSchema: schema({ seat_id: { type: "string" } }, ["seat_id"]),
+  },
+  {
+    name: "admin_vault4_envelope_set",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): create or replace a seat's Vault 4.0 owner envelope — the ceiling on what its ESH grants may ever spend. Agent actions only; an envelope can never contain an admin action. Omit entry_ids for every entry.",
+    inputSchema: schema(
+      {
+        seat_id: { type: "string" },
+        oauth_client_id: { type: "string" },
+        actions: { type: "array", items: { type: "string" }, description: "Subset of metadata.read, counts.read, card.request, entry.use, audit.read." },
+        max_tier: { type: "string", enum: ["T0", "T1", "T2", "T3", "irreversible"] },
+        entry_ids: { type: "array", items: { type: "string" } },
+      },
+      ["seat_id", "oauth_client_id", "actions", "max_tier"],
+    ),
+  },
+  {
+    name: "admin_vault4_grant_revoke",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): revoke a registered Vault 4.0 ESH grant. It stops spending at once.",
+    inputSchema: schema({ grant_id: { type: "string" } }, ["grant_id"]),
+  },
+  {
+    name: "admin_vault4_service_envelope_set",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): create or replace a workload (daemon) client's Vault 4.0 service envelope — the standing authorization for the service-consumption path: agent actions only, optional entry allow-list, and a finite use budget per window. Replacing an envelope starts a fresh window and budget.",
+    inputSchema: schema(
+      {
+        client_id: { type: "string", description: "The workload client id (workload:<name>)." },
+        actions: { type: "array", items: { type: "string" } },
+        entry_ids: { type: "array", items: { type: "string" } },
+        max_uses: { type: "integer", description: "Uses allowed per window (1..100000)." },
+        window_ms: { type: "integer", description: "Window length in milliseconds (>= 60000), e.g. 86400000 for a day." },
+      },
+      ["client_id", "actions", "max_uses", "window_ms"],
+    ),
+  },
+  {
+    name: "admin_vault4_service_envelope_revoke",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): revoke a workload client's Vault 4.0 service envelope. Its standing authorization stops at once.",
+    inputSchema: schema({ client_id: { type: "string" } }, ["client_id"]),
+  },
+  {
+    name: "admin_vault4_delivery_create",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): approve a Vault 4.0 node delivery — one entry, to one enrolled node workload identity, for one named service, expiring within 24 hours (DESIGN.md LoadCredential delivery). Returns the delivery record only; no credential value is involved. The node agent claims it once over its authenticated workload channel.",
+    inputSchema: schema(
+      {
+        entry_id: { type: "string" },
+        node_client_id: { type: "string", description: "The node agent's workload client id (workload:<node>)." },
+        service_name: { type: "string", description: "The service the credential is delivered for." },
+        ttl_ms: { type: "integer", description: "Delivery lifetime in milliseconds (<= 86400000)." },
+      },
+      ["entry_id", "node_client_id", "service_name", "ttl_ms"],
+    ),
+  },
+  {
+    name: "admin_vault4_delivery_revoke",
+    description:
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): revoke a Vault 4.0 node delivery before it is claimed. A claimed delivery is spent and cannot be revoked here.",
+    inputSchema: schema({ delivery_id: { type: "string" } }, ["delivery_id"]),
   },
 ]);
 
@@ -1966,7 +2094,42 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
     resource: "vault:status",
     params: {},
     summary: "Read broker status",
-    run: async () => fromV1(await vaultStatus(env.broker)),
+    run: async () => {
+      const status = await vaultStatus(env.broker);
+      if (!status.ok || !isRecord(status.data)) return fromV1(status);
+      // Match entry_list visibility, including custom denials and rate limits.
+      // A failed inventory must never look like a successfully counted empty store.
+      let entryStore = null;
+      try {
+        const access = await evaluatePolicyWithRateLimits(
+          { client: env.identity, capability: "vault.entry.list", resource: "entry:*", params: {} },
+          env.deps.rules,
+          env.deps.policy,
+        );
+        if (access.decision === "allow") {
+          const entries = await listEntries({}, env.deps.cards);
+          entryStore = {
+            total: entries.length,
+            active: entries.filter((e) => e.status === "active").length,
+            needs_reentry: entries.filter((e) => e.status === "needs_reentry").length,
+            sites: new Set(entries.map((e) => e.site)).size,
+          };
+        }
+      } catch {
+        // Do not expose storage errors or connection details.
+      }
+      return fromV1({
+        ok: true,
+        data: {
+          ...status.data,
+          credential_count_source: "provider_cache",
+          provider_cache_count: status.data.credential_count,
+          entry_store: entryStore,
+          // Provider search results are partial and may overlap the entry store.
+          canonical_metadata_count: null,
+        },
+      });
+    },
   }),
   vault_list: (_a, env) => ({
     capability: "vault.list",
@@ -2675,6 +2838,192 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
   }),
   credential_rotate: (a) => tier3Plan("vault.secret.rotate", a),
   credential_revoke: (a) => tier3Plan("vault.secret.delete", a),
+  esh_grant_present: (a, env) => {
+    const grant: EshGrant = {
+      grantId: reqStr(a, "grant_id"),
+      seatId: reqStr(a, "seat_id"),
+      oauthClientId: reqStr(a, "oauth_client_id"),
+      sessionId: reqStr(a, "session_id"),
+      actions: Array.isArray(a.actions) ? a.actions.filter((x): x is string => typeof x === "string") : [],
+      tier: reqStr(a, "tier"),
+      issuedAtMs: a.issued_at as number,
+      expiresAtMs: a.expires_at as number,
+      maxUses: a.max_uses as number,
+      uses: 0,
+      entryIds: Array.isArray(a.entry_ids) ? a.entry_ids.filter((x): x is string => typeof x === "string") : null,
+      signature: reqStr(a, "signature"),
+    };
+    return {
+      capability: "vault.esh.grant.register",
+      resource: clip(`esh-grant:${sanitizeDisplayText(grant.grantId, 120)}`, MAX_RESOURCE),
+      // The signature is never digested or ledgered; the grant id is the record.
+      params: { grant_id: grant.grantId },
+      summary: `Register ESH grant ${sanitizeDisplayText(grant.grantId, 60)} for seat ${sanitizeDisplayText(grant.seatId, 60)}`,
+      run: async () => {
+        const v4 = env.deps.vault4 ?? defaultVault4Deps();
+        if (!v4) return { result: { ok: false, error: "vault4_unavailable", detail: "The Vault 4 layer is not enabled on this broker." } };
+        if (grant.oauthClientId !== env.identity.client_id) {
+          return { result: { ok: false, error: "esh_grant_client_mismatch", detail: "A grant can only be presented by the client it is bound to." } };
+        }
+        try {
+          const rec = await v4.store.registerVerifiedGrant(grant, (env.deps.now ?? Date.now)());
+          return {
+            result: {
+              ok: true,
+              data: {
+                grant_id: rec.grantId,
+                seat_id: rec.seatId,
+                tier: rec.tier,
+                max_uses: rec.maxUses,
+                expires_at: new Date(rec.expiresAtMs).toISOString(),
+              },
+            },
+          };
+        } catch (err) {
+          if (err instanceof Denied) return { result: { ok: false, error: "esh_grant_rejected", detail: err.message } };
+          throw err;
+        }
+      },
+    };
+  },
+  admin_vault4_seat_create: (a, env) => ({
+    capability: "vault.admin.vault4.seat_create",
+    resource: clip(`seat:${sanitizeDisplayText(reqStr(a, "seat_id"), 120)}`, MAX_RESOURCE),
+    params: { seat_id: reqStr(a, "seat_id"), oauth_client_id: reqStr(a, "oauth_client_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const rec = await v4.store.createSeatIdentity(
+          owner,
+          { seatId: reqStr(a, "seat_id"), oauthClientId: reqStr(a, "oauth_client_id"), vouched: a.vouched === true },
+          (env.deps.now ?? Date.now)(),
+        );
+        return { seat_id: rec.seatId, oauth_client_id: rec.oauthClientId, vouched: rec.vouched };
+      }),
+  }),
+  admin_vault4_seat_vouch: (a, env) => ({
+    capability: "vault.admin.vault4.seat_vouch",
+    resource: clip(`seat:${sanitizeDisplayText(reqStr(a, "seat_id"), 120)}`, MAX_RESOURCE),
+    params: { seat_id: reqStr(a, "seat_id"), vouched: a.vouched === true },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const updated = await v4.store.setSeatVouched(owner, reqStr(a, "seat_id"), a.vouched === true, (env.deps.now ?? Date.now)());
+        return { seat_id: reqStr(a, "seat_id"), vouched: a.vouched === true, updated };
+      }),
+  }),
+  admin_vault4_seat_revoke: (a, env) => ({
+    capability: "vault.admin.vault4.seat_revoke",
+    resource: clip(`seat:${sanitizeDisplayText(reqStr(a, "seat_id"), 120)}`, MAX_RESOURCE),
+    params: { seat_id: reqStr(a, "seat_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const revoked = await v4.store.revokeSeatIdentity(owner, reqStr(a, "seat_id"), (env.deps.now ?? Date.now)());
+        return { seat_id: reqStr(a, "seat_id"), revoked };
+      }),
+  }),
+  admin_vault4_envelope_set: (a, env) => ({
+    capability: "vault.admin.vault4.envelope_set",
+    resource: clip(`seat:${sanitizeDisplayText(reqStr(a, "seat_id"), 120)}`, MAX_RESOURCE),
+    params: { seat_id: reqStr(a, "seat_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const rec = await v4.store.putEnvelope(
+          owner,
+          {
+            seatId: reqStr(a, "seat_id"),
+            oauthClientId: reqStr(a, "oauth_client_id"),
+            actions: Array.isArray(a.actions) ? a.actions.filter((x): x is string => typeof x === "string") : [],
+            maxTier: reqStr(a, "max_tier"),
+            entryIds: Array.isArray(a.entry_ids) ? a.entry_ids.filter((x): x is string => typeof x === "string") : null,
+          },
+          (env.deps.now ?? Date.now)(),
+        );
+        return { seat_id: rec.seatId, actions: rec.actions, max_tier: rec.maxTier, entry_ids: rec.entryIds };
+      }),
+  }),
+  admin_vault4_grant_revoke: (a, env) => ({
+    capability: "vault.admin.vault4.grant_revoke",
+    resource: clip(`esh-grant:${sanitizeDisplayText(reqStr(a, "grant_id"), 120)}`, MAX_RESOURCE),
+    params: { grant_id: reqStr(a, "grant_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const revoked = await v4.store.revokeEshGrant(owner, reqStr(a, "grant_id"), (env.deps.now ?? Date.now)());
+        return { grant_id: reqStr(a, "grant_id"), revoked };
+      }),
+  }),
+  admin_vault4_service_envelope_set: (a, env) => ({
+    capability: "vault.admin.vault4.service_envelope_set",
+    resource: clip(`workload:${sanitizeDisplayText(reqStr(a, "client_id"), 120)}`, MAX_RESOURCE),
+    params: { client_id: reqStr(a, "client_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const rec = await v4.services.putEnvelope(
+          owner,
+          {
+            clientId: reqStr(a, "client_id"),
+            actions: Array.isArray(a.actions) ? a.actions.filter((x): x is string => typeof x === "string") : [],
+            entryIds: Array.isArray(a.entry_ids) ? a.entry_ids.filter((x): x is string => typeof x === "string") : null,
+            maxUses: a.max_uses as number,
+            windowMs: a.window_ms as number,
+          },
+          (env.deps.now ?? Date.now)(),
+        );
+        return { client_id: rec.clientId, actions: rec.actions, entry_ids: rec.entryIds, max_uses: rec.maxUses, window_ms: rec.windowMs };
+      }),
+  }),
+  admin_vault4_service_envelope_revoke: (a, env) => ({
+    capability: "vault.admin.vault4.service_envelope_revoke",
+    resource: clip(`workload:${sanitizeDisplayText(reqStr(a, "client_id"), 120)}`, MAX_RESOURCE),
+    params: { client_id: reqStr(a, "client_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const revoked = await v4.services.revokeEnvelope(owner, reqStr(a, "client_id"), (env.deps.now ?? Date.now)());
+        return { client_id: reqStr(a, "client_id"), revoked };
+      }),
+  }),
+  admin_vault4_delivery_create: (a, env) => ({
+    capability: "vault.admin.vault4.delivery_create",
+    resource: clip(`entry:${sanitizeDisplayText(reqStr(a, "entry_id"), 120)}`, MAX_RESOURCE),
+    params: { entry_id: reqStr(a, "entry_id"), node_client_id: reqStr(a, "node_client_id"), service_name: reqStr(a, "service_name") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const rec = await v4.deliveries.createDelivery(
+          owner,
+          {
+            entryId: reqStr(a, "entry_id"),
+            nodeClientId: reqStr(a, "node_client_id"),
+            serviceName: reqStr(a, "service_name"),
+            ttlMs: a.ttl_ms as number,
+          },
+          (env.deps.now ?? Date.now)(),
+        );
+        return {
+          delivery_id: rec.deliveryId,
+          entry_id: rec.entryId,
+          node_client_id: rec.nodeClientId,
+          service_name: rec.serviceName,
+          expires_at: new Date(rec.expiresAtMs).toISOString(),
+        };
+      }),
+  }),
+  admin_vault4_delivery_revoke: (a, env) => ({
+    capability: "vault.admin.vault4.delivery_revoke",
+    resource: clip(`delivery:${sanitizeDisplayText(reqStr(a, "delivery_id"), 120)}`, MAX_RESOURCE),
+    params: { delivery_id: reqStr(a, "delivery_id") },
+    summary: "",
+    run: () =>
+      runVault4Admin(env, async (v4, owner) => {
+        const revoked = await v4.deliveries.revokeDelivery(owner, reqStr(a, "delivery_id"), (env.deps.now ?? Date.now)());
+        return { delivery_id: reqStr(a, "delivery_id"), revoked };
+      }),
+  }),
 });
 
 /** Wiring for rotation.ts: the gateway's entry stores, grant store and transport, ledgered under the caller. */
@@ -2689,6 +3038,44 @@ function rotationDeps(env: Env): RotationDeps {
 }
 
 /** Tier 3: the policy engine always denies; `run` exists only to fail closed if that ever changed. */
+/**
+ * Shared runner for the Vault 4.0 owner-admin tools: resolves the v4
+ * wiring, requires a fresh owner assertion for THIS identity (supplied
+ * only by the owner console's WebAuthn step-up — see v4/defaults.ts),
+ * and maps store denials to a stable error. The gateway's own
+ * vault.admin.* carve-out has already restricted these tools to the
+ * local stdio identity and the minted owner identity before this runs;
+ * the assertion requirement is the second, Vault-4-specific lock, and
+ * the stdio identity does not hold one.
+ */
+async function runVault4Admin(
+  env: Env,
+  act: (v4: Vault4GatewayDeps, owner: OwnerAssertion) => Promise<Record<string, unknown>>,
+): Promise<Outcome> {
+  const v4 = env.deps.vault4 ?? defaultVault4Deps();
+  if (!v4) {
+    return {
+      result: { ok: false, error: "vault4_unavailable", detail: "The Vault 4 layer is not enabled on this broker." },
+    };
+  }
+  const assertion = v4.ownerAssertionFor?.(env.identity) ?? null;
+  if (!assertion) {
+    return {
+      result: {
+        ok: false,
+        error: "owner_authentication_required",
+        detail: "Vault 4 admin requires a fresh WebAuthn step-up in the owner console.",
+      },
+    };
+  }
+  try {
+    return { result: { ok: true, data: await act(v4, assertion) } };
+  } catch (err) {
+    if (err instanceof Denied) return { result: { ok: false, error: "esh_admin_denied", detail: err.message } };
+    throw err;
+  }
+}
+
 function tier3Plan(capability: string, a: Record<string, unknown>): Plan {
   const ref = parseVaultRef(optStr(a, "credential_ref") ?? "")?.raw;
   return {
@@ -2792,6 +3179,8 @@ export async function dispatchTool(
     // approval_status takes approval_id as its subject, not as a retry token.
     const raw = args === undefined || args === null ? {} : args;
     let approvalId: string | undefined;
+    let eshGrantId: string | undefined;
+    let eshSessionId: string | undefined;
     let plan: Plan;
     try {
       if (!isRecord(raw)) throw new ToolInputError("invalid_arguments", "arguments must be an object");
@@ -2800,6 +3189,13 @@ export async function dispatchTool(
       if (toolName !== "approval_status") {
         approvalId = typeof a.approval_id === "string" && a.approval_id ? a.approval_id : undefined;
         delete a.approval_id;
+        // Vault 4.0 grant presentation: like approval_id, these are
+        // authorization tokens for THIS call, never plan params — they
+        // are extracted here and never digested, ledgered or summarized.
+        eshGrantId = typeof a.esh_grant_id === "string" && a.esh_grant_id ? a.esh_grant_id : undefined;
+        eshSessionId = typeof a.esh_session_id === "string" && a.esh_session_id ? a.esh_session_id : undefined;
+        delete a.esh_grant_id;
+        delete a.esh_session_id;
       }
       plan = await planner(a, { identity, deps, broker: { caller: identity.client_id, store: deps.store } });
     } catch (err) {
@@ -2858,6 +3254,40 @@ export async function dispatchTool(
       return finish({ ok: false, error: decision.reason, tier: decision.tier });
     }
 
+    // Vault 4.0 gate (v4/esh-gateway.ts): ESH seat/envelope/grant checks
+    // and service-envelope spends, evaluated on credential use. Runs only
+    // when policy did not already deny (a policy deny never spends a
+    // grant use). A gate deny refuses the call; a gate approval
+    // substitutes for the per-request Telegram approval and the
+    // entry_use consent flow below.
+    let eshApproved = false;
+    {
+      const v4 = deps.vault4 ?? defaultVault4Deps();
+      if (v4) {
+        const mapping = eshMappingFor(plan.capability, plan.params);
+        if (mapping || eshGrantId) {
+          const gate = await applyEshGate({
+            v4,
+            identity,
+            capability: plan.capability,
+            resource: plan.resource,
+            task: plan.task,
+            tier: decision.tier,
+            mapping,
+            grantId: eshGrantId,
+            sessionId: eshSessionId,
+            nowMs: (deps.now ?? Date.now)(),
+            record,
+          });
+          if (gate.kind === "deny") {
+            await record({ ...row, result: "denied", error: `esh_denied: ${gate.detail}` });
+            return finish({ ok: false, error: gate.error, detail: gate.detail, tier: decision.tier });
+          }
+          eshApproved = gate.kind === "approved";
+        }
+      }
+    }
+
     const grants = deps.grants ?? getDefaultEntryGrantStore();
     const nowMs = (deps.now ?? Date.now)();
     // Read-only entry use: a matching narrow grant (this entry, this host, this
@@ -2870,7 +3300,7 @@ export async function dispatchTool(
     const needsConsent = decision.decision === "allow" && plan.consentEntryId !== undefined && grant === null;
     let approved = false;
 
-    if (decision.decision === "escalate" || needsConsent) {
+    if ((decision.decision === "escalate" || needsConsent) && !eshApproved) {
       const ledgerDecision = "escalate" as const;
       if (!approvalId) {
         let approval;
@@ -2928,12 +3358,15 @@ export async function dispatchTool(
           approval_id: approvalId,
         });
       }
-    } else if (grant && plan.consentEntryId && plan.consentHost && plan.consentPath) {
+    } else if (grant && plan.consentEntryId && plan.consentHost && plan.consentPath && !eshApproved) {
       // An existing grant covers this read: spend one use before the action runs.
       await grants.consume(identity.client_id, plan.consentEntryId, plan.consentHost, plan.consentPath, nowMs);
     }
 
-    const runRow = { ...row, decision: approved ? ("escalate" as const) : decision.decision, approval_id: approved ? approvalId : undefined };
+    // A Vault 4 spend (ESH grant or service envelope) is an owner-set
+    // authorization consumed for this call, like a Telegram approval.
+    const anyApproved = approved || eshApproved;
+    const runRow = { ...row, decision: anyApproved ? ("escalate" as const) : decision.decision, approval_id: approved ? approvalId : undefined };
 
     // Pre-commit (intent) audit row for an approved MUTATION: record the
     // authorization on the chain BEFORE the side-effect, so a ledger outage after
@@ -2942,7 +3375,7 @@ export async function dispatchTool(
     // excluded — only genuine mutating capabilities get a "committing" row here.
     const isEntryUse = plan.capability.startsWith("vault.entry.use.");
     const isRead = lookupCapability(plan.capability)?.access === "read";
-    if (approved && !isEntryUse && !isRead) {
+    if (anyApproved && !isEntryUse && !isRead) {
       const committed = await record({ ...runRow, result: "committing" });
       if (!committed) {
         return finish({
@@ -2956,7 +3389,7 @@ export async function dispatchTool(
 
     let outcome: Outcome;
     try {
-      outcome = await plan.run({ decision: { ...decision, decision: runRow.decision }, approved, approvalId: approved ? approvalId : undefined });
+      outcome = await plan.run({ decision: { ...decision, decision: runRow.decision }, approved: anyApproved, approvalId: approved ? approvalId : undefined });
     } catch (err) {
       outcome = { result: { ok: false, error: "internal_error", detail: clip(sanitizeError(err).message, 300) } };
     }
