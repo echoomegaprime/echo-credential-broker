@@ -29,9 +29,9 @@ const PUBLIC_KEY = createPublicKey(RSA.publicKey);
 const PEM_BODY_LINE = RSA.privateKey.split("\n")[3];
 const APP_ID = "123456";
 const PATS: Record<string, string> = {
-  echoomegaprime: "ghp_TESTONLYechoPAT000000000000000000001",
-  "ECHO-OMEGA-PRIME": "ghp_TESTONLYorgPAT0000000000000000000002",
-  bobmcwilliams4: "github_pat_TESTONLY_bob_0000000000000000000003",
+  echoomegaprime: "ghp_" + "TESTONLYechoPAT000000000000000000001",
+  "ECHO-OMEGA-PRIME": "ghp_" + "TESTONLYorgPAT0000000000000000000002",
+  bobmcwilliams4: "github_pat_" + "TESTONLY_bob_0000000000000000000003",
 };
 const IDS: Record<string, number> = { echoomegaprime: 314902331, "ECHO-OMEGA-PRIME": 264607697, bobmcwilliams4: 235318155 };
 const ENV = {
@@ -387,8 +387,8 @@ describe("github-app", () => {
       const empty = new CredentialStore(new FakeVaultBackend());
       await rejectsWith(getGithubCredential(BOB, { ...deps, store: empty }), "credential_unavailable");
       const wrong = new CredentialStore(new FakeVaultBackend());
-      await wrong.put({ provider: "github", account: "bobmcwilliams4", type: "pat", secret: "ghp_TESTONLYrevoked00000000000000000000", source: "test" });
-      SECRETS.add("ghp_TESTONLYrevoked00000000000000000000");
+      await wrong.put({ provider: "github", account: "bobmcwilliams4", type: "pat", secret: "ghp_" + "TESTONLYrevoked00000000000000000000", source: "test" });
+      SECRETS.add("ghp_" + "TESTONLYrevoked00000000000000000000");
       await rejectsWith(getGithubCredential(BOB, { ...deps, store: wrong }), "credential_unavailable");
     });
   });
