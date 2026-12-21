@@ -124,6 +124,39 @@ function runSuite(name: string, make: Make): void {
       assert.equal((await store.getGrant("grant-1"))?.uses, 1);
     });
 
+    it("a first enrollment grant bootstraps its seat on both backends", async () => {
+      const { store } = await make();
+      // No seat exists yet: the trusted enrollment grant itself is the
+      // vouch. Registration must create the seat AND its bootstrap
+      // envelope, which spans service.enrollment - on the SQL backend
+      // that insert is what migration 0017 unblocks (0015's CHECK
+      // refused the action, so the bootstrap could never land there).
+      const rec = await store.registerVerifiedGrant(
+        grant({
+          grantId: "g-enroll",
+          seatId: "seat-b",
+          oauthClientId: "oc_client_b",
+          actions: ["service.enrollment"],
+          entryIds: null,
+          tier: "T3",
+          maxUses: 5,
+        }),
+        NOW,
+      );
+      assert.equal(rec.grantId, "g-enroll");
+      const envelope = await store.getEnvelope("seat-b");
+      assert.ok(envelope?.actions.includes("service.enrollment"));
+      const spent = await store.authorizeAndSpend({
+        oauthClientId: "oc_client_b",
+        grantId: "g-enroll",
+        action: "service.enrollment",
+        requiredTier: "T1",
+        sessionId: "session-a",
+        nowMs: NOW,
+      });
+      assert.equal(spent.uses, 1);
+    });
+
     it("a grant below the tier the call requires is refused and spends nothing", async () => {
       const { store } = await make();
       await seed(store); // T2 grant inside a T2 envelope
@@ -430,6 +463,15 @@ function pg() {
         "utf8",
       ),
     );
+    await instance.exec(
+      readFileSync(
+        new URL(
+          "../../../../migrations/0017_vault_envelope_enrollment_action.sql",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
     return instance;
   })();
   return pglite;
@@ -487,6 +529,50 @@ describe("vault4 migration 0015 — SQL constraints on their own", () => {
     await assert.rejects(insertGrant("g-zero", NOW + 60_000, 0));
     await assert.rejects(insertGrant("g-over", NOW + 60_000, 10, 11));
     await insertGrant("g-ok", NOW + 7 * 86_400_000, 10);
+  });
+});
+
+describe("vault4 migration 0017 - envelope actions after the widening", () => {
+  it("accepts service.enrollment in a seat envelope; admin actions still refuse", async () => {
+    const instance = await pg();
+    await instance.exec(
+      "delete from vault_esh_grants; delete from vault_owner_envelopes; delete from vault_seat_identities",
+    );
+    await instance.query(
+      "insert into vault_seat_identities values ('seat-a', 'oc_client_a', true, 'owner:x', $1, null)",
+      [NOW],
+    );
+    await instance.query(
+      `insert into vault_owner_envelopes values
+         ('seat-a', '["service.enrollment", "entry.use"]'::jsonb, 'T3', null, 'owner:x', $1)`,
+      [NOW],
+    );
+    await assert.rejects(
+      instance.query(
+        `insert into vault_owner_envelopes values
+           ('seat-a', '["scope.admin"]'::jsonb, 'T2', null, 'owner:x', $1)`,
+        [NOW],
+      ),
+    );
+    // The grant table's identical 0015 CHECK is widened the same way.
+    await instance.query(
+      `insert into vault_esh_grants
+         (grant_id, seat_id, oauth_client_id, session_id, actions, tier,
+          issued_at, expires_at, max_uses, uses, entry_ids, signature, revoked_at)
+       values ('g-enroll', 'seat-a', 'oc_client_a', 'session-a', '["service.enrollment"]'::jsonb, 'T3',
+               $1, $2, 5, 0, null, 'synthetic', null)`,
+      [NOW - 60_000, NOW + 3_600_000],
+    );
+    await assert.rejects(
+      instance.query(
+        `insert into vault_esh_grants
+           (grant_id, seat_id, oauth_client_id, session_id, actions, tier,
+            issued_at, expires_at, max_uses, uses, entry_ids, signature, revoked_at)
+         values ('g-admin', 'seat-a', 'oc_client_a', 'session-a', '["scope.admin"]'::jsonb, 'T2',
+                 $1, $2, 5, 0, null, 'synthetic', null)`,
+        [NOW - 60_000, NOW + 3_600_000],
+      ),
+    );
   });
 });
 
