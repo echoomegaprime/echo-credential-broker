@@ -204,6 +204,23 @@ function checkEntryIds(value: string[] | null | undefined): string[] | null {
   return ids;
 }
 
+/**
+ * A grant signature is an armored SSHSIG block (see esh-verifier.ts): it
+ * legitimately contains spaces and newlines, so the text-id shape check
+ * does not apply to it. Bound its size and reject control characters
+ * other than tab/CR/LF; the cryptographic verifier is the real gate and
+ * fails closed on anything malformed.
+ */
+function checkSignature(value: unknown): void {
+  if (typeof value !== "string" || value.length === 0 || value.length > 8192)
+    throw new Denied("invalid grant signature");
+  for (const c of value) {
+    const n = c.codePointAt(0) ?? 0;
+    if ((n < 0x20 && n !== 0x09 && n !== 0x0a && n !== 0x0d) || n === 0x7f)
+      throw new Denied("invalid grant signature");
+  }
+}
+
 function checkGrantShape(g: EshGrant): EshGrantRecord {
   checkId(g.grantId, "grant id");
   checkId(g.seatId, "seat id");
@@ -225,8 +242,7 @@ function checkGrantShape(g: EshGrant): EshGrantRecord {
     throw new Denied("grant use cap invalid for tier");
   if (g.uses !== 0) throw new Denied("a grant is registered unspent or not at all");
   if (g.revokedAtMs != null) throw new Denied("a revoked grant is not registered");
-  if (!isTextId(g.signature, 8192))
-    throw new Denied("invalid grant signature");
+  checkSignature(g.signature);
   return { ...g, actions: [...g.actions], entryIds: checkEntryIds(g.entryIds), revokedAtMs: null };
 }
 
