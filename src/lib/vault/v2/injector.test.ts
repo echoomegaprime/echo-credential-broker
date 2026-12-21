@@ -1035,11 +1035,11 @@ describe("migration 0013 on PGlite", () => {
     }
   });
 
-  it("the full migration set applies in order with 0016 last", async () => {
+  it("the full migration set applies in order with 0017 last", async () => {
     const { readdirSync } = await import("node:fs");
     const dir = new URL("../../../../migrations/", import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-    assert.equal(files.at(-1), "0016_vault_service_consumption.sql");
+    assert.equal(files.at(-1), "0017_vault_envelope_enrollment_action.sql");
     assert.equal(files.filter((f) => f.startsWith("0013_")).length, 1);
   });
 });
