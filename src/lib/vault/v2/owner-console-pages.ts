@@ -187,6 +187,7 @@ const NAV: ReadonlyArray<readonly [string, string]> = [
   ["", "Overview"],
   ["/clients", "Clients"],
   ["/grants", "Consent grants"],
+  ["/enrollment", "Vault 4 enrollment"],
   ["/entries", "Entries"],
   ["/audit", "Audit"],
   ["/digest", "Digest"],
@@ -492,6 +493,89 @@ async function grantsPage(v: View): Promise<Response> {
   return page({ title: "Consent grants", body, session: v.s, notice: v.notice, status: v.status, script: true });
 }
 
+
+// ---------------------------------------------------------------------------
+// Vault 4 enrollment (seat identities, owner envelopes, service envelopes)
+// ---------------------------------------------------------------------------
+
+/** The only actions an envelope may ever contain (v4/vault4-policy.ts AGENT_ACTIONS). */
+const VAULT4_ACTIONS: readonly string[] = ["metadata.read", "counts.read", "card.request", "entry.use", "audit.read"];
+const VAULT4_TIERS: readonly string[] = ["T0", "T1", "T2", "T3", "irreversible"];
+
+const actionBoxes = (checked: readonly string[]): string =>
+  VAULT4_ACTIONS.map(
+    (a) => `<label class="inline"><input type="checkbox" name="action" value="${e(a)}"${checked.includes(a) ? " checked" : ""}>${e(a)}</label>`,
+  ).join("");
+
+const tierSelect = (): string =>
+  `<label for="i-max-tier">Max tier</label><select id="i-max-tier" name="max_tier">` +
+  VAULT4_TIERS.map((t) => `<option value="${e(t)}">${e(t)}</option>`).join("") +
+  `</select>`;
+
+async function enrollmentPage(v: View): Promise<Response> {
+  const actionsFieldset = `<fieldset><legend>Actions</legend>${actionBoxes(["entry.use"])}</fieldset>`;
+  const entryIdsInput = input("entry_ids", "Entry IDs, comma-separated (blank = every entry)", { max: 2000 });
+  const body =
+    stepUpPanel(v.s, `${CONSOLE_BASE}/enrollment`) +
+    `<p>Vault 4 enrollment is owner-only: every change below needs a passkey confirmation from the last 5 minutes. ` +
+    `Submitting a form replaces the stored record for that seat or client. The console has no Vault 4 list view yet — ` +
+    `the audit page shows every change after it lands.</p>` +
+    `<h2>Seat identity</h2>` +
+    `<p class="muted">Bind an ESH seat ID to the one OAuth client ID that seat signs in with. One client per seat, one seat per client.</p>` +
+    postForm(
+      v.s,
+      "/enrollment/seat-create",
+      input("seat_id", "Seat ID (e.g. lyra)", { required: true, max: 120 }) +
+        input("oauth_client_id", "OAuth client ID", { required: true, max: 120 }) +
+        `<label class="inline"><input type="checkbox" name="vouched" value="1">Vouched at creation</label>`,
+      "Create seat identity",
+    ) +
+    postForm(
+      v.s,
+      "/enrollment/seat-vouch",
+      input("seat_id", "Seat ID", { required: true, max: 120 }) +
+        `<label for="i-vouched">Vouched</label><select id="i-vouched" name="vouched"><option value="1">vouched</option><option value="0">not vouched</option></select>`,
+      "Set vouched",
+    ) +
+    postForm(v.s, "/enrollment/seat-revoke", input("seat_id", "Seat ID", { required: true, max: 120 }), "Revoke seat identity", "danger") +
+    `<h2>Seat envelope</h2>` +
+    `<p class="muted">The ceiling on what a seat's ESH grants may ever spend. The per-24h tier caps are policy, not form fields.</p>` +
+    postForm(
+      v.s,
+      "/enrollment/envelope-set",
+      input("seat_id", "Seat ID", { required: true, max: 120 }) +
+        input("oauth_client_id", "OAuth client ID", { required: true, max: 120 }) +
+        actionsFieldset +
+        tierSelect() +
+        entryIdsInput,
+      "Save seat envelope",
+    ) +
+    `<h2>Service envelope</h2>` +
+    `<p class="muted">Standing authorization for a workload (daemon) client on the service-consumption path (` +
+    `<code>echo.vault.consume</code>). The service must also present its workload token — minted on its host — ` +
+    `an envelope alone does not authenticate it.</p>` +
+    postForm(
+      v.s,
+      "/enrollment/service-envelope-set",
+      input("client_id", "Workload client ID", { value: "workload:", required: true, max: 160 }) +
+        actionsFieldset +
+        entryIdsInput +
+        input("max_uses", "Max uses per window", { type: "number", required: true, max: 10 }) +
+        input("window_ms", "Window length in ms (86400000 = 24 h)", { type: "number", value: 86400000, required: true, max: 12 }),
+      "Save service envelope",
+    ) +
+    postForm(
+      v.s,
+      "/enrollment/service-envelope-revoke",
+      input("client_id", "Workload client ID", { required: true, max: 160 }),
+      "Revoke service envelope",
+      "danger",
+    ) +
+    `<h2>Revoke an ESH grant</h2>` +
+    postForm(v.s, "/enrollment/grant-revoke", input("grant_id", "Grant ID", { required: true, max: 160 }), "Revoke grant", "danger");
+  return page({ title: "Vault 4 enrollment", body, session: v.s, notice: v.notice, status: v.status, script: true });
+}
+
 async function entriesPage(v: View): Promise<Response> {
   const result = await call(v, "admin_list_entries");
   const sections = listOf(result, "entries")
@@ -709,7 +793,55 @@ interface Action {
   render(v: View): Promise<Response>;
 }
 
+const entryIdsOf = (f: Field): string[] =>
+  f("entry_ids")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
 const FORM_ACTIONS: Readonly<Record<string, Action>> = {
+  "/enrollment/seat-create": {
+    run: async (v, f) =>
+      noticeOf(
+        await call(v, "admin_vault4_seat_create", { seat_id: f("seat_id"), oauth_client_id: f("oauth_client_id"), vouched: f("vouched") === "1" }),
+        "Seat identity created.",
+      ),
+    render: enrollmentPage,
+  },
+  "/enrollment/seat-vouch": {
+    run: async (v, f) => noticeOf(await call(v, "admin_vault4_seat_vouch", { seat_id: f("seat_id"), vouched: f("vouched") === "1" }), "Seat vouch updated."),
+    render: enrollmentPage,
+  },
+  "/enrollment/seat-revoke": {
+    run: async (v, f) => noticeOf(await call(v, "admin_vault4_seat_revoke", { seat_id: f("seat_id") }), "Seat identity revoked."),
+    render: enrollmentPage,
+  },
+  "/enrollment/envelope-set": {
+    run: async (v, f, form) => {
+      const args: Rec = { seat_id: f("seat_id"), oauth_client_id: f("oauth_client_id"), actions: form.getAll("action"), max_tier: f("max_tier") };
+      const ids = entryIdsOf(f);
+      if (ids.length) args.entry_ids = ids;
+      return noticeOf(await call(v, "admin_vault4_envelope_set", args), "Seat envelope saved.");
+    },
+    render: enrollmentPage,
+  },
+  "/enrollment/service-envelope-set": {
+    run: async (v, f, form) => {
+      const args: Rec = { client_id: f("client_id"), actions: form.getAll("action"), max_uses: Number(f("max_uses")), window_ms: Number(f("window_ms")) };
+      const ids = entryIdsOf(f);
+      if (ids.length) args.entry_ids = ids;
+      return noticeOf(await call(v, "admin_vault4_service_envelope_set", args), "Service envelope saved.");
+    },
+    render: enrollmentPage,
+  },
+  "/enrollment/service-envelope-revoke": {
+    run: async (v, f) => noticeOf(await call(v, "admin_vault4_service_envelope_revoke", { client_id: f("client_id") }), "Service envelope revoked."),
+    render: enrollmentPage,
+  },
+  "/enrollment/grant-revoke": {
+    run: async (v, f) => noticeOf(await call(v, "admin_vault4_grant_revoke", { grant_id: f("grant_id") }), "Grant revoked."),
+    render: enrollmentPage,
+  },
   "/clients/scopes": {
     run: async (v, f, form) =>
       noticeOf(await call(v, "admin_set_client_scopes", { client_id: f("client_id"), scopes: form.getAll("scope") }), "Scopes updated. Reconnect this client to request newly granted permissions."),
@@ -823,6 +955,7 @@ const GET_PAGES: Readonly<Record<string, (v: View) => Promise<Response>>> = {
   "": overviewPage,
   "/clients": clientsPage,
   "/grants": grantsPage,
+  "/enrollment": enrollmentPage,
   "/entries": entriesPage,
   "/audit": (v) => auditPage(v),
   "/digest": (v) => digestPage(v),

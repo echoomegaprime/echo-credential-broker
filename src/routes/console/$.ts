@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 /**
  * Every owner-console page and endpoint below `/console/` (login, enroll,
- * clients, grants, entries, audit, digest, security and their POST actions).
+ * clients, grants, enrollment, entries, audit, digest, security and their POST actions).
  * A thin wrapper: routing inside the console, the passkey session, CSRF, CSP
  * and escaping all live in handleConsoleRequest
  * (src/lib/vault/v2/owner-console-pages.ts). No secret ever appears in a response.

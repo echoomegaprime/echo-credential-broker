@@ -1116,6 +1116,63 @@ const INJECTOR_JWK = (() => {
   return { kty: "EC", crv: "P-256", x, y };
 })();
 
+
+describe("vault 4 enrollment page", () => {
+  it("is routed, listed in the route table and renders every enrollment form", async () => {
+    const { w, l } = await ready();
+    const res = await w.send("GET", "/console/enrollment", { cookie: l.cookie });
+    assert.equal(res.status, 200);
+    assert.match(res.text, /Vault 4 enrollment/);
+    assert.ok(CONSOLE_ROUTES.includes("GET /console/enrollment"));
+    for (const action of [
+      "/console/enrollment/seat-create",
+      "/console/enrollment/seat-vouch",
+      "/console/enrollment/seat-revoke",
+      "/console/enrollment/envelope-set",
+      "/console/enrollment/service-envelope-set",
+      "/console/enrollment/service-envelope-revoke",
+      "/console/enrollment/grant-revoke",
+    ]) {
+      assert.ok(res.text.includes(`action="${action}"`), action);
+      assert.ok(CONSOLE_ROUTES.includes(`POST ${action}`), `route ${action}`);
+    }
+    assert.match(res.text, /name="action" value="entry.use" checked/);
+    assert.match(res.text, /href="\/console\/enrollment"/);
+  });
+
+  it("enrolls a seat, its envelope and a service envelope only with a fresh step-up, and revokes the service envelope", async () => {
+    const { w, auth, l } = await ready();
+    // Login's assertion is stale after five minutes: the write is refused and re-rendered as 403.
+    w.advance(STEP_UP_MS + 1);
+    const stale = await w.post(l, "/console/enrollment/service-envelope-set", { client_id: "workload:echo-nexus", action: ["entry.use"], max_uses: "25", window_ms: "86400000" });
+    assert.equal(stale.status, 403, stale.text);
+    assert.match(stale.text, /Confirm with your passkey first/);
+
+    assert.equal((await w.stepUp(l, auth)).status, 200);
+    const seat = await w.post(l, "/console/enrollment/seat-create", { seat_id: "lyra", oauth_client_id: "oc_enroll_test", vouched: "1" });
+    assert.equal(seat.status, 200, seat.text);
+    assert.match(seat.text, /Seat identity created\./);
+    const envelope = await w.post(l, "/console/enrollment/envelope-set", { seat_id: "lyra", oauth_client_id: "oc_enroll_test", action: ["entry.use"], max_tier: "T3" });
+    assert.equal(envelope.status, 200, envelope.text);
+    assert.match(envelope.text, /Seat envelope saved\./);
+    const service = await w.post(l, "/console/enrollment/service-envelope-set", { client_id: "workload:echo-nexus", action: ["entry.use"], max_uses: "25", window_ms: "86400000" });
+    assert.equal(service.status, 200, service.text);
+    assert.match(service.text, /Service envelope saved\./);
+    const rows = (await w.rows()).filter((r) => r.capability.startsWith("vault.admin.vault4."));
+    assert.ok(rows.some((r) => r.capability === "vault.admin.vault4.service_envelope_set" && r.decision === "allow"), "service envelope set is ledgered as an owner allow");
+    const revoke = await w.post(l, "/console/enrollment/service-envelope-revoke", { client_id: "workload:echo-nexus" });
+    assert.equal(revoke.status, 200, revoke.text);
+    assert.match(revoke.text, /Service envelope revoked\./);
+  });
+
+  it("refuses a service envelope with an invalid use budget", async () => {
+    const { w, l } = await ready();
+    const res = await w.post(l, "/console/enrollment/service-envelope-set", { client_id: "workload:echo-nexus", action: ["entry.use"], max_uses: "0", window_ms: "86400000" });
+    assert.equal(res.status, 400, res.text);
+    assert.match(res.text, /Refused: esh_admin_denied/);
+  });
+});
+
 describe("the owner identity", () => {
   const ADMIN_CALLS: Array<[string, Record<string, unknown>]> = [
     ["admin_list_clients", {}],
