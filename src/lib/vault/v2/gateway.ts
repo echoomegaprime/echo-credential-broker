@@ -185,6 +185,7 @@ import {
 } from "./policy-engine.ts";
 import { Denied, type EshGrant, type OwnerAssertion } from "../v4/vault4-policy.ts";
 import { applyEshGate, eshMappingFor, type Vault4GatewayDeps } from "../v4/esh-gateway.ts";
+import { checkAgentServiceEnvelope } from "../v4/service-envelope.ts";
 import { defaultVault4Deps } from "../v4/defaults.ts";
 
 // ---------------------------------------------------------------------------
@@ -887,6 +888,27 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
     inputSchema: schema({ client_id: { type: "string" } }, ["client_id"]),
   },
   {
+    name: "service_envelope_set_agent",
+    description:
+      "AGENT-DELEGATED enrollment (owner-ordered): create or replace a workload (daemon) client's Vault 4.0 service envelope WITHOUT an owner sitting. Requires presenting a registered ESH grant carrying the service.enrollment action (pass esh_grant_id + esh_session_id): the broker verifies and spends the grant, and only then writes the envelope. Hard caps enforced in code regardless of the request: actions must be exactly entry.use (or a subset), max_uses <= 25, window_ms <= 86400000. The envelope is recorded as created_by agent, the gate ledgers the grant spend, and the owner can replace or revoke it from the console at any time. This path can never replace an owner-managed envelope.",
+    inputSchema: schema(
+      {
+        client_id: { type: "string", description: "The workload client id (workload:<name>)." },
+        actions: { type: "array", items: { type: "string" }, description: "Must be [\"entry.use\"] (the only agent-delegable action)." },
+        entry_ids: { type: "array", items: { type: "string" }, description: "Optional entry allow-list; omit for unscoped." },
+        max_uses: { type: "integer", description: "Uses allowed per window (1..25 for the agent path)." },
+        window_ms: { type: "integer", description: "Window length in milliseconds (60000..86400000)." },
+      },
+      ["client_id", "actions", "max_uses", "window_ms"],
+    ),
+  },
+  {
+    name: "service_envelope_revoke_agent",
+    description:
+      "AGENT-DELEGATED enrollment (owner-ordered): revoke an AGENT-CREATED workload service envelope. Requires presenting a registered ESH grant carrying the service.enrollment action (pass esh_grant_id + esh_session_id), verified and spent by the broker. Owner-managed envelopes are refused on this path; the owner console revoke is unaffected.",
+    inputSchema: schema({ client_id: { type: "string" } }, ["client_id"]),
+  },
+  {
     name: "admin_vault4_delivery_create",
     description:
       "OWNER ONLY (passkey console, fresh WebAuthn step-up): approve a Vault 4.0 node delivery — one entry, to one enrolled node workload identity, for one named service, expiring within 24 hours (DESIGN.md LoadCredential delivery). Returns the delivery record only; no credential value is involved. The claim primitive is built and tested, but the broker-side claim route is NOT built yet — it is wired at deploy, so until then no channel can claim the delivery.",
@@ -943,6 +965,13 @@ interface RunContext {
   /** An approval for this exact request was consumed in this call. */
   approved: boolean;
   approvalId?: string;
+  /**
+   * The Vault 4 ESH gate approved this call by SPENDING a presented
+   * grant (not a ceiling pass, not an interactive approval). Handlers
+   * whose authority is the grant spend itself — the agent-delegated
+   * enrollment tools — must refuse to run unless this is true.
+   */
+  eshApproved?: boolean;
 }
 
 interface Plan {
@@ -2987,6 +3016,87 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
         return { client_id: reqStr(a, "client_id"), revoked };
       }),
   }),
+  service_envelope_set_agent: (a, env) => {
+    const envelope = {
+      clientId: reqStr(a, "client_id"),
+      actions: Array.isArray(a.actions) ? a.actions.filter((x): x is string => typeof x === "string") : [],
+      entryIds: Array.isArray(a.entry_ids) ? a.entry_ids.filter((x): x is string => typeof x === "string") : null,
+      maxUses: a.max_uses as number,
+      windowMs: a.window_ms as number,
+    };
+    // Cap violations are input errors and are refused HERE, in the
+    // planner, before the ESH gate spends any of the caller's grant.
+    try {
+      checkAgentServiceEnvelope(envelope);
+    } catch (err) {
+      if (err instanceof Denied) throw new ToolInputError("enrollment_cap_violation", err.message);
+      throw err;
+    }
+    return {
+      capability: "vault.esh.enrollment.set",
+      resource: clip(`workload:${sanitizeDisplayText(envelope.clientId, 120)}`, MAX_RESOURCE),
+      params: { client_id: envelope.clientId, actions: envelope.actions, max_uses: envelope.maxUses, window_ms: envelope.windowMs },
+      summary: `Agent-delegated service envelope for ${sanitizeDisplayText(envelope.clientId, 60)} (entry.use, ${envelope.maxUses} uses / ${envelope.windowMs} ms)`,
+      run: async (ctx: RunContext) => {
+        const v4 = env.deps.vault4 ?? defaultVault4Deps();
+        if (!v4) return { result: { ok: false, error: "vault4_unavailable", detail: "The Vault 4 layer is not enabled on this broker." } };
+        if (!ctx.eshApproved) {
+          return {
+            result: {
+              ok: false,
+              error: "esh_grant_required",
+              detail: "Agent-delegated enrollment runs only on a presented ESH grant carrying service.enrollment, verified and spent by the gate. Present esh_grant_id + esh_session_id from a registered grant.",
+            },
+          };
+        }
+        try {
+          const rec = await v4.services.putEnvelopeByAgent(envelope, (env.deps.now ?? Date.now)());
+          return {
+            result: {
+              ok: true,
+              data: {
+                client_id: rec.clientId,
+                actions: rec.actions,
+                entry_ids: rec.entryIds,
+                max_uses: rec.maxUses,
+                window_ms: rec.windowMs,
+                created_by: rec.createdBy,
+              },
+            },
+          };
+        } catch (err) {
+          if (err instanceof Denied) return { result: { ok: false, error: "enrollment_denied", detail: err.message } };
+          throw err;
+        }
+      },
+    };
+  },
+  service_envelope_revoke_agent: (a, env) => ({
+    capability: "vault.esh.enrollment.revoke",
+    resource: clip(`workload:${sanitizeDisplayText(reqStr(a, "client_id"), 120)}`, MAX_RESOURCE),
+    params: { client_id: reqStr(a, "client_id") },
+    summary: `Agent-delegated revoke of the service envelope for ${sanitizeDisplayText(reqStr(a, "client_id"), 60)}`,
+    run: async (ctx: RunContext) => {
+      const v4 = env.deps.vault4 ?? defaultVault4Deps();
+      if (!v4) return { result: { ok: false, error: "vault4_unavailable", detail: "The Vault 4 layer is not enabled on this broker." } };
+      if (!ctx.eshApproved) {
+        return {
+          result: {
+            ok: false,
+            error: "esh_grant_required",
+            detail: "Agent-delegated enrollment runs only on a presented ESH grant carrying service.enrollment, verified and spent by the gate. Present esh_grant_id + esh_session_id from a registered grant.",
+          },
+        };
+      }
+      try {
+        const revoked = await v4.services.revokeEnvelopeByAgent(reqStr(a, "client_id"), (env.deps.now ?? Date.now)());
+        return { result: { ok: true, data: { client_id: reqStr(a, "client_id"), revoked } } };
+      } catch (err) {
+        if (err instanceof Denied) return { result: { ok: false, error: "enrollment_denied", detail: err.message } };
+        throw err;
+      }
+    },
+  }),
   admin_vault4_delivery_create: (a, env) => ({
     capability: "vault.admin.vault4.delivery_create",
     resource: clip(`entry:${sanitizeDisplayText(reqStr(a, "entry_id"), 120)}`, MAX_RESOURCE),
@@ -3389,7 +3499,7 @@ export async function dispatchTool(
 
     let outcome: Outcome;
     try {
-      outcome = await plan.run({ decision: { ...decision, decision: runRow.decision }, approved: anyApproved, approvalId: approved ? approvalId : undefined });
+      outcome = await plan.run({ decision: { ...decision, decision: runRow.decision }, approved: anyApproved, approvalId: approved ? approvalId : undefined, eshApproved });
     } catch (err) {
       outcome = { result: { ok: false, error: "internal_error", detail: clip(sanitizeError(err).message, 300) } };
     }

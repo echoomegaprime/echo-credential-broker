@@ -12,7 +12,11 @@
  * Non-negotiables encoded here:
  * - Owner fresh auth for policy/scope/client admin, envelope create/widen,
  *   rotation, revocation, deletion, node-delivery approval.
- * - No agent scope-admin or self-widening at any ESH tier/trust/seat.
+ * - No agent scope-admin or self-widening at any ESH tier/trust/seat. The
+ *   single owner-ordered exception is ENROLLMENT_ACTION below: it can only
+ *   ever mint capped workload service envelopes (never a seat envelope,
+ *   never the spending seat's own ceiling), so it is delegation inside a
+ *   fixed code ceiling, not scope-admin.
  * - ESH grants spend only inside an owner-set envelope; verified by an
  *   injected ESH verifier, capped, session/identity/entry bound, <=7 days.
  * - A card requester never fills their own card; owner fills cards.
@@ -29,7 +33,21 @@ export const OWNER_ONLY = new Set([
 ]);
 export const AGENT_ACTIONS = new Set([
   "metadata.read", "counts.read", "card.request", "entry.use", "audit.read",
+  "service.enrollment",
 ]);
+
+/**
+ * The agent-delegated enrollment action (owner's standing delegation,
+ * 2026-12-21): an ESH grant carrying ONLY this action may spend — through
+ * authorizeAgent, inside an owner (or bootstrap) envelope — on the two
+ * agent enrollment tools in gateway.ts, which create/revoke workload
+ * SERVICE envelopes inside code-enforced caps (service-envelope.ts:
+ * entry.use only, max 25 uses, window <= 24 h, agent-marked, owner
+ * revocable). It authorizes no consumption: no consumption tool maps to
+ * it, and the service-envelope shape check refuses it, so it can never
+ * become a workload's spend action or widen any seat's own envelope.
+ */
+export const ENROLLMENT_ACTION = "service.enrollment";
 export const TIER_CAPS: Record<string, number> = {
   T0: 50, T1: 25, T2: 10, T3: 5, irreversible: 3,
 };

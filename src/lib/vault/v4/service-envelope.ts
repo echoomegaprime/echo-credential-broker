@@ -5,7 +5,13 @@
  * A daemon cannot do interactive OAuth and cannot answer per-request
  * Telegram approvals. Instead the owner sets ONE envelope per workload
  * client (this module's admin functions all require a fresh verified
- * owner assertion, exactly like seat envelopes):
+ * owner assertion, exactly like seat envelopes). The one exception is
+ * the owner's agent-delegated path (putEnvelopeByAgent /
+ * revokeEnvelopeByAgent): an ESH grant spend on the service.enrollment
+ * action substitutes for the assertion, and the shape it may write is
+ * capped in code to entry.use / 25 uses / 24 h and marked created_by
+ * "agent" — the owner console can still replace or revoke it at any
+ * time, and the agent path can never touch an owner-managed envelope:
  *
  *   - which agent actions it may ever spend (agent actions only — the
  *     type and the 0016 CHECK both refuse admin actions),
@@ -33,6 +39,7 @@ import type { Sql } from "../../db.ts";
 import {
   AGENT_ACTIONS,
   Denied,
+  ENROLLMENT_ACTION,
   requireFreshOwner,
   type OwnerAssertion,
 } from "./vault4-policy.ts";
@@ -79,6 +86,20 @@ export interface ServiceEnvelopeStore {
     clientId: string,
     nowMs: number,
   ): Promise<boolean>;
+  /**
+   * Agent-delegated create/replace (the caller's ESH grant spend is the
+   * authorization — the gateway verifies and spends it BEFORE this runs).
+   * Hard caps only (checkAgentServiceEnvelope): entry.use alone, at most
+   * 25 uses per window, window at most 24 h. The row is marked
+   * created_by "agent". Refuses to replace an owner-managed envelope.
+   */
+  putEnvelopeByAgent(envelope: ServiceEnvelope, nowMs: number): Promise<ServiceEnvelopeRecord>;
+  /**
+   * Agent-delegated revoke: only an agent-created envelope can be revoked
+   * this way; an owner-managed envelope is refused, never silently
+   * skipped. False when the envelope is unknown or already revoked.
+   */
+  revokeEnvelopeByAgent(clientId: string, nowMs: number): Promise<boolean>;
   /**
    * The gateway call for a workload identity: envelope policy, then one
    * atomic spend. Throws Denied on every refusal, including a spend that
@@ -128,7 +149,7 @@ function checkEnvelopeShape(e: ServiceEnvelope): void {
   checkId(e.clientId, "client id");
   if (
     !Array.isArray(e.actions) ||
-    e.actions.some((a) => !AGENT_ACTIONS.has(a)) ||
+    e.actions.some((a) => !AGENT_ACTIONS.has(a) || a === ENROLLMENT_ACTION) ||
     new Set(e.actions).size !== e.actions.length
   )
     throw new Denied("service envelope may contain only agent actions, once each");
@@ -137,6 +158,29 @@ function checkEnvelopeShape(e: ServiceEnvelope): void {
   if (!Number.isInteger(e.windowMs) || e.windowMs < 60_000)
     throw new Denied("invalid service envelope window");
   checkEntryIds(e.entryIds);
+}
+
+/** The created_by marker every agent-delegated envelope row carries. */
+export const AGENT_ENVELOPE_CREATED_BY = "agent";
+/** Hard caps for agent-created service envelopes, enforced in code. */
+export const AGENT_ENVELOPE_MAX_USES = 25;
+export const AGENT_ENVELOPE_MAX_WINDOW_MS = 86_400_000;
+
+/**
+ * The agent-delegated envelope ceiling: a strict subset of the owner
+ * shape, narrowed to the one delegable shape — entry.use alone, a use
+ * budget of at most 25, a window of at most 24 h. Anything wider is a
+ * Denied here, in the store, whatever the caller asked for; the gateway
+ * planner runs the same check before any grant use is spent.
+ */
+export function checkAgentServiceEnvelope(e: ServiceEnvelope): void {
+  checkEnvelopeShape(e);
+  if (e.actions.length !== 1 || e.actions[0] !== "entry.use")
+    throw new Denied("agent-created service envelope must contain exactly entry.use");
+  if (!Number.isInteger(e.maxUses) || e.maxUses < 1 || e.maxUses > AGENT_ENVELOPE_MAX_USES)
+    throw new Denied(`agent-created service envelope use budget exceeds the cap of ${AGENT_ENVELOPE_MAX_USES}`);
+  if (!Number.isInteger(e.windowMs) || e.windowMs > AGENT_ENVELOPE_MAX_WINDOW_MS)
+    throw new Denied("agent-created service envelope window exceeds the cap of 86400000 ms");
 }
 
 export function checkServiceCeiling(
@@ -233,6 +277,55 @@ class ServiceEnvelopeStoreBase implements ServiceEnvelopeStore {
   ): Promise<boolean> {
     await this.requireOwner(owner, nowMs);
     return this.backend.revoke(checkId(clientId, "client id"), nowMs);
+  }
+
+  async putEnvelopeByAgent(envelope: ServiceEnvelope, nowMs: number): Promise<ServiceEnvelopeRecord> {
+    checkTime(nowMs, "time");
+    checkAgentServiceEnvelope(envelope);
+    const existing = await this.backend.read(envelope.clientId);
+    if (existing) {
+      // Once the owner has touched a row — created it, replaced it
+      // (updatedBy becomes the owner subject), or revoked it — the agent
+      // path never touches it again. Re-creation after any revocation is
+      // owner-only, so an agent can never undo an owner's revoke.
+      if (existing.revokedAtMs != null)
+        throw new Denied("service envelope was revoked; re-creation is owner-only");
+      if (
+        existing.createdBy !== AGENT_ENVELOPE_CREATED_BY ||
+        existing.updatedBy !== AGENT_ENVELOPE_CREATED_BY
+      )
+        throw new Denied("service envelope is owner-managed; the agent path cannot replace it");
+    }
+    const rec: ServiceEnvelopeRecord = {
+      clientId: envelope.clientId,
+      actions: [...envelope.actions],
+      entryIds: checkEntryIds(envelope.entryIds),
+      maxUses: envelope.maxUses,
+      windowMs: envelope.windowMs,
+      // A replacement envelope starts a fresh window with a fresh budget.
+      windowStartMs: nowMs,
+      uses: 0,
+      createdBy: AGENT_ENVELOPE_CREATED_BY,
+      createdAtMs: existing?.createdAtMs ?? nowMs,
+      updatedBy: AGENT_ENVELOPE_CREATED_BY,
+      updatedAtMs: nowMs,
+      revokedAtMs: null,
+    };
+    await this.backend.upsert(rec);
+    return clone(rec);
+  }
+
+  async revokeEnvelopeByAgent(clientId: string, nowMs: number): Promise<boolean> {
+    checkTime(nowMs, "time");
+    const id = checkId(clientId, "client id");
+    const existing = await this.backend.read(id);
+    if (!existing || existing.revokedAtMs != null) return false;
+    if (
+      existing.createdBy !== AGENT_ENVELOPE_CREATED_BY ||
+      existing.updatedBy !== AGENT_ENVELOPE_CREATED_BY
+    )
+      throw new Denied("service envelope is owner-managed; the agent path cannot revoke it");
+    return this.backend.revoke(id, nowMs);
   }
 
   async authorizeServiceUse(args: {
