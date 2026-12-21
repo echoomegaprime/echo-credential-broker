@@ -847,6 +847,10 @@ export async function runOwnerTool(
     return { ok: false, error: "step_up_required" };
   }
   const gatewayDeps: GatewayDeps = { ...(deps.gateway ?? {}) };
+  // One clock for the whole dispatch, with ctx()'s precedence: the step-up
+  // was recorded under deps.now, so the Vault 4 stores must verify freshness
+  // against that same clock rather than a second one.
+  if (!gatewayDeps.now && deps.now) gatewayDeps.now = deps.now;
   if (!gatewayDeps.vault4) {
     // Vault 4 admin verifies against the step-up recorded for THIS
     // session (finishLogin / finishStepUp); no record, no admin.
