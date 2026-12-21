@@ -586,6 +586,25 @@ describe("authorization endpoint", () => {
     assert.equal(new URL(plain.headers.get("location") ?? "").searchParams.get("error"), "invalid_request");
   });
 
+  it("accepts a large opaque state (Gemini-sized) and echoes it back verbatim", async () => {
+    await obtainCode(h, { clientId, scope: "github.read" });
+    const { challenge } = pkce();
+    const bigState = "g".repeat(6000);
+    // Trusted client: a later protocol error redirects with state untouched,
+    // which proves the 6000-char state passed the length gate.
+    const bad = await authorize(authParams(clientId, challenge, { state: bigState, code_challenge_method: "plain" }));
+    assert.equal(bad.status, 302);
+    const loc = new URL(bad.headers.get("location") ?? "");
+    assert.equal(loc.searchParams.get("error"), "invalid_request");
+    assert.equal(loc.searchParams.get("state"), bigState);
+    // Beyond the raised cap the request is still rejected, without redirect.
+    const tooBig = await authorize(
+      authParams(clientId, challenge, { state: "g".repeat(8193), code_challenge_method: "plain" }),
+    );
+    assert.equal(tooBig.status, 400);
+    assert.match(await tooBig.text(), /state is too long/);
+  });
+
   it("fails closed (503) when no OwnerApprover is wired", async () => {
     configureOAuth({ approver: null });
     const res = await authorize(authParams(clientId, pkce().challenge));
