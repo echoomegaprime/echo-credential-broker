@@ -307,6 +307,38 @@ function runSuite(name: string, make: Make): void {
       ); // before issuance
     });
 
+    it("an armored SSHSIG signature registers; control-char and over-long signatures do not", async () => {
+      const ARMORED =
+        "-----BEGIN SSH SIGNATURE-----\n" +
+        "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n" +
+        "-----END SSH SIGNATURE-----";
+      const { store } = await make({
+        verifiers: {
+          verifyOwner: (a) => a.assertionId === "synthetic-owner-assertion",
+          verifyEshGrant: (g) =>
+            g.signature === ARMORED || g.signature === `synthetic-sig-${g.grantId}`,
+        },
+      });
+      await seed(store);
+      // The armored form (spaces + newlines) must pass the shape check and
+      // reach the verifier: registration succeeds. (Regression: the text-id
+      // shape check rejected every genuine SSHSIG grant at registration.)
+      const rec = await store.registerVerifiedGrant(
+        grant({ grantId: "g-armored", signature: ARMORED }),
+        NOW,
+      );
+      assert.equal(rec.grantId, "g-armored");
+      // Control characters and over-long signatures are still shape-rejected.
+      await assert.rejects(
+        store.registerVerifiedGrant(grant({ grantId: "g-nul", signature: "sig\u0000bad" }), NOW),
+        Denied,
+      );
+      await assert.rejects(
+        store.registerVerifiedGrant(grant({ grantId: "g-long", signature: "x".repeat(8193) }), NOW),
+        Denied,
+      );
+    });
+
     it("re-registering a grant never resets its cap; bad grants never land", async () => {
       const { store } = await make();
       await seed(store, grant({ maxUses: 1 }));
