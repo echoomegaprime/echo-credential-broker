@@ -43,6 +43,7 @@
 import type { ClientIdentity, LedgerEntryInput } from "../v2/contracts.ts";
 import {
   Denied,
+  ENROLLMENT_ACTION,
   checkEnvelopeCeiling,
   type OwnerAssertion,
 } from "./vault4-policy.ts";
@@ -92,6 +93,13 @@ export function eshMappingFor(capability: string, params: Record<string, unknown
     case "vault.card.request":
     case "vault.card.open":
       return { action: "card.request", tier: "T1", entryId: null, extraEntryIds: none };
+    case "vault.esh.enrollment.set":
+    case "vault.esh.enrollment.revoke":
+      // Agent-delegated service-envelope enrollment. The gate's grant
+      // branch can spend a presented service.enrollment grant for these;
+      // the tool handlers themselves refuse to run unless the gate
+      // approved via a grant spend (a ceiling pass is never enough).
+      return { action: ENROLLMENT_ACTION, tier: "T2", entryId: null, extraEntryIds: none };
     case "vault.entry.use.read":
       return { action: "entry.use", tier: "T1", entryId: str(params.entry_id), extraEntryIds: none };
     case "vault.entry.use.write":

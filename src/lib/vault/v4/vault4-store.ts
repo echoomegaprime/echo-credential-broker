@@ -40,6 +40,7 @@ import type { Sql } from "../../db.ts";
 import {
   AGENT_ACTIONS,
   Denied,
+  ENROLLMENT_ACTION,
   MAX_GRANT_TTL_MS,
   TIER_CAPS,
   authorizeAgent,
@@ -133,6 +134,11 @@ export interface Vault4Store {
    * Register a presented ESH grant after the injected verifier accepts it.
    * Insert-only and unspent-only: an existing grant id is refused, never
    * overwritten or reset. Denied outright when no verifier is configured.
+   * One bootstrap exception: a grant whose only action is
+   * service.enrollment and whose signature verifies binds its own seat
+   * (vouched, with a bootstrap envelope — see bootstrapEnrollmentSeat)
+   * when the seat does not exist yet — the trusted signature is the
+   * vouch.
    */
   registerVerifiedGrant(grant: EshGrant, nowMs: number): Promise<EshGrantRecord>;
 
@@ -399,7 +405,18 @@ class Vault4StoreBase implements Vault4Store {
   async registerVerifiedGrant(grant: EshGrant, nowMs: number): Promise<EshGrantRecord> {
     checkTime(nowMs, "time");
     const rec = checkGrantShape(grant);
-    const seat = await this.backend.readSeat(rec.seatId);
+    let seat = await this.backend.readSeat(rec.seatId);
+    if (!seat && rec.actions.length === 1 && rec.actions[0] === ENROLLMENT_ACTION) {
+      // Seat bootstrap for the agent-delegated enrollment path: a grant
+      // whose ONLY action is service.enrollment, signed by a trusted ESH
+      // signer, is the owner's delegation made concrete — the signature
+      // IS the vouch for the seat binding it names. Verify FIRST; only a
+      // verified signature may create the seat and its bootstrap envelope.
+      // Any other grant for an unknown seat is denied exactly as before.
+      if (!(await this.verifyGrant(rec))) throw new Denied("ESH grant signature did not verify");
+      await this.bootstrapEnrollmentSeat(rec, nowMs);
+      seat = await this.backend.readSeat(rec.seatId);
+    }
     if (!seat || seat.oauthClientId !== rec.oauthClientId)
       throw new Denied("grant identity mismatch");
     if (!seat.vouched || seat.revokedAtMs != null) throw new Denied("seat is not vouched");
@@ -407,6 +424,45 @@ class Vault4StoreBase implements Vault4Store {
     if (!(await this.backend.insertGrant(rec)))
       throw new Denied("grant id is already registered; a cap is never reset");
     return cloneGrant(rec);
+  }
+
+  /**
+   * Create the seat + bootstrap envelope for a verified enrollment-only
+   * grant (see registerVerifiedGrant). Insert-only: a seat id or OAuth
+   * client that is already bound is never overwritten — the caller's
+   * identity checks then deny the grant, exactly as for any mismatch.
+   *
+   * The bootstrap envelope spans every agent action at the bootstrap
+   * grant's tier. That is deliberate, not a widening: the seat's client
+   * already calls the broker today with NO seat at all, and the gate
+   * treats a seat WITH an envelope as a ceiling over every mapped call —
+   * a narrow bootstrap envelope would silently break the client's live
+   * read/card/use flows. The envelope is a ceiling only; it approves
+   * nothing by itself. The binding authorization for this seat is the
+   * signed grant itself: its own actions, tier cap, use cap and TTL are
+   * re-checked on every spend, and an owner can replace this envelope
+   * (or revoke the seat) from the console at any time.
+   */
+  private async bootstrapEnrollmentSeat(rec: EshGrantRecord, nowMs: number): Promise<void> {
+    const marker = `esh-grant-bootstrap:${rec.grantId}`;
+    const inserted = await this.backend.insertSeat({
+      seatId: rec.seatId,
+      oauthClientId: rec.oauthClientId,
+      vouched: true,
+      revokedAtMs: null,
+      createdBy: marker,
+      createdAtMs: nowMs,
+    });
+    if (!inserted) return; // already bound; the normal checks decide
+    await this.backend.upsertEnvelope({
+      seatId: rec.seatId,
+      oauthClientId: rec.oauthClientId,
+      actions: [...AGENT_ACTIONS],
+      maxTier: rec.tier,
+      entryIds: null,
+      updatedBy: marker,
+      updatedAtMs: nowMs,
+    });
   }
 
   async authorizeAndSpend(args: {

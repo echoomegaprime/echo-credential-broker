@@ -146,6 +146,12 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   // signature is the authority; registration binds the grant to the
   // presenting client and can never reset a spent cap.
   "vault.esh.grant.register": { tier: 1, access: "write" },
+  // Vault 4.0 agent-delegated service-envelope enrollment. The ESH grant
+  // carrying service.enrollment is the authority (verified and spent by
+  // the gate); the handlers refuse to run without that spend, and the
+  // store caps agent envelopes to entry.use / 25 uses / 24 h in code.
+  "vault.esh.enrollment.set": { tier: 1, access: "write" },
+  "vault.esh.enrollment.revoke": { tier: 1, access: "write" },
   // Tier 1 — reversible writes in scope
   "github.branch.create": { tier: 1, access: "write" },
   "github.contents.write": { tier: 1, access: "write", resolveTier: contentsWriteTier },
