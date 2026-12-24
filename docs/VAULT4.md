@@ -78,16 +78,17 @@ signers configured, grant registration and spend fail closed.
   attaches the credential to the provider request itself and returns
   only the provider's response. The service never receives the value.
   This is what the SDK cap routes to.
-- **Mode B — node delivery (records + claim built; route is a deploy
-  step).** For providers that require the service to present a key:
-  the owner approves a delivery (entry + node + service + expiry);
-  the named node claims it once over the broker's authenticated
-  channel and receives the value into memory only (systemd
-  `LoadCredential`-style), never disk. The claim primitive
-  (`claimDelivery`) is implemented and tested; the broker-side HTTP
-  route that composes claim + `EntryVault.readSecret` is deliberately
-  **not** a gateway tool (a claim must never be reachable by an agent
-  client) and is wired at deploy.
+- **Mode B — node delivery (built).** For providers that require the
+  service to present a key: the owner approves a delivery (entry + node +
+  service + expiry) in the passkey console; the named node claims it once
+  with `POST /api/node/deliveries/claim` and its workload token.
+  `POST /api/node/deliveries` lists what is waiting, without values. Both
+  answer only on the broker's own machine: the connection
+  itself must be loopback, and a request that carries a proxy or tunnel
+  header, or another host name, gets 404. Each claim writes a
+  `vault.node.delivery.claim` ledger row first; without the row, no value
+  leaves. Only `api_key` and `oauth_token` entries can be delivered.
+  Neither route is a gateway tool, so no agent client can reach them.
 
 ## Owner administration
 
