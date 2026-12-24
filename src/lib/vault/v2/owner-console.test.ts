@@ -1173,6 +1173,50 @@ describe("vault 4 enrollment page", () => {
   });
 });
 
+describe("key deliveries page", () => {
+  const NODE = "workload:arcana-store";
+  const link = (id: string, service = "arcana-stripe-live-key") => `/console/deliveries?node=${encodeURIComponent(NODE)}&key=${id}~${service}`;
+
+  it("shows what a link proposes by name, and approves nothing without a fresh passkey confirmation", async () => {
+    const { w, auth, l } = await ready();
+    const id = await w.seedEntry("stripe.com", "arcana", "api_key", "synthetic-delivery-page-value-123");
+    const res = await w.send("GET", link(id), { cookie: l.cookie });
+    assert.equal(res.status, 200, res.text);
+    assert.match(res.text, /stripe\.com — arcana/);
+    assert.match(res.text, /workload:arcana-store/);
+    assert.match(res.text, /href="\/console\/deliveries"/);
+    assert.equal(res.text.includes("synthetic-delivery-page-value-123"), false);
+    const fields = { entry_id: id, node_client_id: NODE, service_name: "arcana-stripe-live-key" };
+    w.advance(STEP_UP_MS + 1);
+    const stale = await w.post(l, `/console/deliveries/approve${link(id).slice("/console/deliveries".length)}`, fields);
+    assert.equal(stale.status, 403, stale.text);
+    assert.match(stale.text, /stripe\.com — arcana/, "the proposal is still on the page after a refusal");
+    assert.equal((await w.stepUp(l, auth)).status, 200);
+    const done = await w.post(l, "/console/deliveries/approve", fields);
+    assert.equal(done.status, 200, done.text);
+    const delivery = /dlv_[0-9a-f]{32}/.exec(done.text)?.[0] ?? "";
+    assert.match(done.text, /Approved: arcana-stripe-live-key/);
+    const back = await w.post(l, "/console/deliveries/revoke", { delivery_id: delivery });
+    assert.match(back.text, /Approval taken back/);
+    assert.match((await w.post(l, "/console/deliveries/revoke", { delivery_id: delivery })).text, /Nothing to take back/);
+    assert.ok((await w.rows()).some((r) => r.capability === "vault.admin.vault4.delivery_create" && r.result === "ok"));
+  });
+
+  it("ignores malformed proposals, names an unknown entry and never reflects markup", async () => {
+    const { w, l } = await ready();
+    const unknown = await w.send("GET", link(`ve_${"9".repeat(32)}`), { cookie: l.cookie });
+    assert.match(unknown.text, /Unknown entry/);
+    assert.equal(unknown.text.includes("Approve this key for this service"), false);
+    for (const q of ["?node=workload:x&key=<script>alert(1)</script>~a", '?node="><script>alert(1)</script>&key=a~b', "?node=client-agent&key=" + `ve_${"9".repeat(32)}~a`]) {
+      const res = await w.send("GET", `/console/deliveries${q}`, { cookie: l.cookie });
+      assert.equal(res.status, 200);
+      assert.equal(res.text.includes("alert(1)"), false, q);
+      assert.match(res.text, /No key is proposed/);
+    }
+    assert.equal((await w.send("GET", link(`ve_${"9".repeat(32)}`))).status, 303, "signed out");
+  });
+});
+
 describe("the owner identity", () => {
   const ADMIN_CALLS: Array<[string, Record<string, unknown>]> = [
     ["admin_list_clients", {}],
