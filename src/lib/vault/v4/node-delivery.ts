@@ -23,9 +23,8 @@
  * This module stores delivery RECORDS only — never a credential value —
  * and it is deliberately not a gateway tool: no AI-facing surface may
  * claim a delivery. The broker-side HTTP route that composes claim +
- * readSecret for node agents is a deploy step (see the PR's
- * deploy-readiness section); the record + claim semantics are built and
- * tested here.
+ * the entry read for node agents is node-delivery-http.ts; the record +
+ * claim semantics are built and tested here.
  */
 import { randomBytes } from "node:crypto";
 import type { Sql } from "../../db.ts";
