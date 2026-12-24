@@ -30,6 +30,8 @@ import { Route as ApiOauthTokenRouteImport } from './routes/api/oauth/token'
 import { Route as ApiRestToolRouteImport } from './routes/api/rest/tool'
 import { Route as ApiTelegramWebhookRouteImport } from './routes/api/telegram/webhook'
 import { Route as ApiInternalApprovalsDecideRouteImport } from './routes/api/internal/approvals/decide'
+import { Route as ApiNodeDeliveriesIndexRouteImport } from './routes/api/node/deliveries/index'
+import { Route as ApiNodeDeliveriesClaimRouteImport } from './routes/api/node/deliveries/claim'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -140,6 +142,16 @@ const ApiInternalApprovalsDecideRoute =
     path: '/api/internal/approvals/decide',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiNodeDeliveriesIndexRoute = ApiNodeDeliveriesIndexRouteImport.update({
+  id: '/api/node/deliveries/',
+  path: '/api/node/deliveries/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiNodeDeliveriesClaimRoute = ApiNodeDeliveriesClaimRouteImport.update({
+  id: '/api/node/deliveries/claim',
+  path: '/api/node/deliveries/claim',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -163,6 +175,8 @@ export interface FileRoutesByFullPath {
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
+  '/api/node/deliveries/claim': typeof ApiNodeDeliveriesClaimRoute
+  '/api/node/deliveries/': typeof ApiNodeDeliveriesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -186,6 +200,8 @@ export interface FileRoutesByTo {
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
+  '/api/node/deliveries/claim': typeof ApiNodeDeliveriesClaimRoute
+  '/api/node/deliveries': typeof ApiNodeDeliveriesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -210,6 +226,8 @@ export interface FileRoutesById {
   '/api/rest/tool': typeof ApiRestToolRoute
   '/api/telegram/webhook': typeof ApiTelegramWebhookRoute
   '/api/internal/approvals/decide': typeof ApiInternalApprovalsDecideRoute
+  '/api/node/deliveries/claim': typeof ApiNodeDeliveriesClaimRoute
+  '/api/node/deliveries/': typeof ApiNodeDeliveriesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -235,6 +253,8 @@ export interface FileRouteTypes {
     | '/api/rest/tool'
     | '/api/telegram/webhook'
     | '/api/internal/approvals/decide'
+    | '/api/node/deliveries/claim'
+    | '/api/node/deliveries/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -258,6 +278,8 @@ export interface FileRouteTypes {
     | '/api/rest/tool'
     | '/api/telegram/webhook'
     | '/api/internal/approvals/decide'
+    | '/api/node/deliveries/claim'
+    | '/api/node/deliveries'
   id:
     | '__root__'
     | '/'
@@ -281,6 +303,8 @@ export interface FileRouteTypes {
     | '/api/rest/tool'
     | '/api/telegram/webhook'
     | '/api/internal/approvals/decide'
+    | '/api/node/deliveries/claim'
+    | '/api/node/deliveries/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -304,6 +328,8 @@ export interface RootRouteChildren {
   ApiRestToolRoute: typeof ApiRestToolRoute
   ApiTelegramWebhookRoute: typeof ApiTelegramWebhookRoute
   ApiInternalApprovalsDecideRoute: typeof ApiInternalApprovalsDecideRoute
+  ApiNodeDeliveriesClaimRoute: typeof ApiNodeDeliveriesClaimRoute
+  ApiNodeDeliveriesIndexRoute: typeof ApiNodeDeliveriesIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -455,6 +481,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiInternalApprovalsDecideRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/node/deliveries/': {
+      id: '/api/node/deliveries/'
+      path: '/api/node/deliveries'
+      fullPath: '/api/node/deliveries/'
+      preLoaderRoute: typeof ApiNodeDeliveriesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/node/deliveries/claim': {
+      id: '/api/node/deliveries/claim'
+      path: '/api/node/deliveries/claim'
+      fullPath: '/api/node/deliveries/claim'
+      preLoaderRoute: typeof ApiNodeDeliveriesClaimRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -496,6 +536,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiRestToolRoute: ApiRestToolRoute,
   ApiTelegramWebhookRoute: ApiTelegramWebhookRoute,
   ApiInternalApprovalsDecideRoute: ApiInternalApprovalsDecideRoute,
+  ApiNodeDeliveriesClaimRoute: ApiNodeDeliveriesClaimRoute,
+  ApiNodeDeliveriesIndexRoute: ApiNodeDeliveriesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

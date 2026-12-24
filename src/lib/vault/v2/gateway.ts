@@ -911,7 +911,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "admin_vault4_delivery_create",
     description:
-      "OWNER ONLY (passkey console, fresh WebAuthn step-up): approve a Vault 4.0 node delivery — one entry, to one enrolled node workload identity, for one named service, expiring within 24 hours (DESIGN.md LoadCredential delivery). Returns the delivery record only; no credential value is involved. The claim primitive is built and tested, but the broker-side claim route is NOT built yet — it is wired at deploy, so until then no channel can claim the delivery.",
+      "OWNER ONLY (passkey console, fresh WebAuthn step-up): approve a Vault 4.0 node delivery — one entry, to one enrolled node workload identity, for one named service, expiring within 24 hours (DESIGN.md LoadCredential delivery). Returns the delivery record only; no credential value is involved. The node claims it once, on the broker's own machine, through POST /api/node/deliveries/claim with its workload token.",
     inputSchema: schema(
       {
         entry_id: { type: "string" },
