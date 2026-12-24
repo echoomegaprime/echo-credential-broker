@@ -8,8 +8,10 @@
  * service, at most 24 hours. Nothing here can create or widen an approval.
  *
  * Who may call: `Authorization: Bearer ewk_…` (workload.ts) only, and only from
- * the broker's own machine. A request that came through a proxy or the public
- * tunnel is refused before authentication, because the answer holds the value.
+ * the broker's own machine. The connection's own address must be loopback; a
+ * header cannot say that, since the broker also listens on the network. A
+ * request through a proxy or the public tunnel is refused too, before
+ * authentication, because the answer holds the value.
  * This is not a gateway tool: no agent client can list or claim a delivery.
  *
  * Order in a claim: the delivery is spent first, atomically. Then the value is
@@ -35,13 +37,21 @@ const DELIVERABLE: ReadonlySet<EntryKind> = new Set<EntryKind>(["api_key", "oaut
 /** Any of these means that the request passed through something else on its way here. */
 const RELAYED = ["cf-ray", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via", "origin"];
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/;
+const LOOPBACK = /^(127(\.\d{1,3}){3}|::1|::ffff:127(\.\d{1,3}){3})$/;
 const HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } as const;
 
 export interface NodeDeliveryDeps {
   deliveries?: NodeDeliveryStore;
   cards?: CardsDeps;
   now?: () => number;
+  /** The address at the other end of the connection. Unknown means refused. */
+  peer?: () => string | undefined;
   authenticate?: (headers: Headers) => ClientIdentity | null;
+}
+
+async function connectionAddress(): Promise<string | undefined> {
+  const { getRequestIP } = await import("@tanstack/react-start/server");
+  return getRequestIP();
 }
 
 const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: HEADERS });
@@ -54,6 +64,8 @@ type Prepared =
 async function prepare(request: Request, deps: NodeDeliveryDeps): Promise<Prepared> {
   if (request.method.toUpperCase() !== "POST") return { response: refuse(405, "method_not_allowed") };
   const host = request.headers.get("host") ?? new URL(request.url).host;
+  const peer = deps.peer ? deps.peer() : await connectionAddress().catch(() => undefined);
+  if (!peer || !LOOPBACK.test(peer)) return { response: refuse(404, "not_found") };
   if (!LOCAL_HOST.test(host) || RELAYED.some((h) => request.headers.has(h))) return { response: refuse(404, "not_found") };
   let store = deps.deliveries;
   if (!store) {

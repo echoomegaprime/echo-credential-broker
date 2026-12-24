@@ -29,7 +29,7 @@ async function world(kind: EntryKind = "api_key") {
   } as Parameters<MemoryEntryStore["insert"]>[0]);
   await backend.put(`echo_vault_entry_${id}`, "entry", SECRET, "test", "synthetic fixture for the node delivery test suite, no real credential");
   const rows: Array<Record<string, unknown>> = [];
-  const state = { now: NOW, ledgerDown: false };
+  const state: { now: number; ledgerDown: boolean; peer: string | undefined } = { now: NOW, ledgerDown: false, peer: "127.0.0.1" };
   const cards: CardsDeps = {
     entries, cards: new MemoryCardStore(), backend,
     ledger: async (row) => {
@@ -39,7 +39,7 @@ async function world(kind: EntryKind = "api_key") {
   };
   const deliveries = new MemoryNodeDeliveryStore((a) => a.assertionId === "synthetic");
   const deps: NodeDeliveryDeps = {
-    deliveries, cards, now: () => state.now,
+    deliveries, cards, now: () => state.now, peer: () => state.peer,
     authenticate: (h) => identities[(h.get("authorization") ?? "").replace("Bearer ", "")] ?? null,
   };
   const approve = () => deliveries.createDelivery(owner, { entryId: id, nodeClientId: NODE, serviceName: "echo-arcana-store", ttlMs: 60_000 }, NOW);
@@ -94,6 +94,12 @@ describe("node delivery HTTP", () => {
       const res = await w.claim("node", d.deliveryId, headers);
       assert.equal(res.status, 404, JSON.stringify(headers));
     }
+    // Another device can send any header it likes, but not another address.
+    for (const peer of ["192.168.1.50", "100.85.253.44", "::ffff:192.168.1.50", "127.0.0.1.example.com", "", undefined]) {
+      w.state.peer = peer;
+      assert.equal((await w.claim("node", d.deliveryId, { host: "127.0.0.1:8355" })).status, 404, String(peer));
+    }
+    w.state.peer = "::ffff:127.0.0.1";
     assert.equal((await w.claim("node", d.deliveryId)).status, 200);
   });
   it("expired, revoked and malformed deliveries give nothing", async () => {

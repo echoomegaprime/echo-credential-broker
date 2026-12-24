@@ -83,8 +83,9 @@ signers configured, grant registration and spend fail closed.
   service + expiry) in the passkey console; the named node claims it once
   with `POST /api/node/deliveries/claim` and its workload token.
   `POST /api/node/deliveries` lists what is waiting, without values. Both
-  answer only on the broker's own machine: a request that carries a proxy
-  or tunnel header, or another host name, gets 404. Each claim writes a
+  answer only on the broker's own machine: the connection
+  itself must be loopback, and a request that carries a proxy or tunnel
+  header, or another host name, gets 404. Each claim writes a
   `vault.node.delivery.claim` ledger row first; without the row, no value
   leaves. Only `api_key` and `oauth_token` entries can be delivered.
   Neither route is a gateway tool, so no agent client can reach them.
