@@ -143,7 +143,10 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_CLIENT_NAME = 100;
 const MAX_REDIRECT_URIS = 10;
 const MAX_REDIRECT_URI_LENGTH = 2048;
-const MAX_STATE_LENGTH = 1024;
+// RFC 6749 sets no maximum on `state`; some MCP clients (Gemini) send a
+// large opaque state (1k-4k+ chars). Cap generously at 8192 so those
+// clients can connect while the parameter stays bounded.
+const MAX_STATE_LENGTH = 8192;
 
 const B64URL_256 = "[A-Za-z0-9_-]{43}";
 export const ACCESS_TOKEN_RE = new RegExp(`^eva_${B64URL_256}$`);
