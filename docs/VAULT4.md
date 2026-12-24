@@ -80,7 +80,8 @@ signers configured, grant registration and spend fail closed.
   This is what the SDK cap routes to.
 - **Mode B — node delivery (built).** For providers that require the
   service to present a key: the owner approves a delivery (entry + node +
-  service + expiry) in the passkey console; the named node claims it once
+  service + expiry) on the console's Key deliveries page
+  (`/console/deliveries?node=workload:<name>&key=<entry id>~<service>` fills it in); the named node claims it once
   with `POST /api/node/deliveries/claim` and its workload token.
   `POST /api/node/deliveries` lists what is waiting, without values. Both
   answer only on the broker's own machine: the connection

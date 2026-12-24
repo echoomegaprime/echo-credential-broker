@@ -188,6 +188,7 @@ const NAV: ReadonlyArray<readonly [string, string]> = [
   ["/clients", "Clients"],
   ["/grants", "Consent grants"],
   ["/enrollment", "Vault 4 enrollment"],
+  ["/deliveries", "Key deliveries"],
   ["/entries", "Entries"],
   ["/audit", "Audit"],
   ["/digest", "Digest"],
@@ -576,6 +577,75 @@ async function enrollmentPage(v: View): Promise<Response> {
   return page({ title: "Vault 4 enrollment", body, session: v.s, notice: v.notice, status: v.status, script: true });
 }
 
+const DELIVERY_ENTRY = /^ve_[0-9a-f]{32}$/;
+const DELIVERY_NODE = /^workload:[a-z0-9][a-z0-9._-]{0,62}$/;
+const DELIVERY_SERVICE = /^[a-z0-9][a-z0-9._-]{0,199}$/;
+const DELIVERY_HOURS = 24;
+
+/** The keys a link proposes: ?node=workload:x&key=<entry>~<service>, up to 12. A proposal does nothing until the owner approves it. */
+function proposedDeliveries(url: URL): { node: string; keys: Array<{ entry: string; service: string }>; query: string } {
+  const node = url.searchParams.get("node") ?? "";
+  const keys = url.searchParams
+    .getAll("key")
+    .slice(0, 12)
+    .map((k) => {
+      const cut = k.indexOf("~");
+      return { entry: k.slice(0, cut), service: k.slice(cut + 1) };
+    })
+    .filter((k) => DELIVERY_ENTRY.test(k.entry) && DELIVERY_SERVICE.test(k.service));
+  if (!DELIVERY_NODE.test(node)) return { node: "", keys: [], query: "" };
+  const query = new URLSearchParams({ node });
+  for (const k of keys) query.append("key", `${k.entry}~${k.service}`);
+  return { node, keys, query: `?${query}` };
+}
+
+async function deliveriesPage(v: View): Promise<Response> {
+  const { node, keys, query } = proposedDeliveries(v.url);
+  const result = keys.length ? await call(v, "admin_list_entries") : null;
+  const known = new Map((result ? listOf(result, "entries") : []).map((x) => [String(x.id ?? ""), x]));
+  const proposals = keys
+    .map((k) => {
+      const entry = known.get(k.entry);
+      const title = entry ? txt(entry.label) : `<span class="bad">Unknown entry</span>`;
+      const facts =
+        `<dl><dt>Key</dt><dd>${title}</dd><dt>Goes to</dt><dd><code>${e(node)}</code></dd>` +
+        `<dt>Used as</dt><dd><code>${e(k.service)}</code></dd>` +
+        (entry ? `<dt>Saved</dt><dd>${txt(entry.created_at)}</dd><dt>Status</dt><dd>${txt(entry.status)}</dd>` : "") +
+        `</dl>`;
+      return (
+        `<section aria-label="${e(k.service)}"><h2>${e(k.service)}</h2>` +
+        (entry && entry.status === "active"
+          ? postForm(
+              v.s,
+              `/deliveries/approve${e(query)}`,
+              facts + hidden("entry_id", k.entry) + hidden("node_client_id", node) + hidden("service_name", k.service),
+              "Approve this key for this service",
+            )
+          : facts) +
+        `</section>`
+      );
+    })
+    .join("");
+  const body =
+    stepUpPanel(v.s, `${CONSOLE_BASE}/deliveries${query}`) +
+    `<p>Approving lets one service on this vault's own machine collect one key, once, in the next ${DELIVERY_HOURS} hours. ` +
+    `Each approval needs a passkey confirmation from the last 5 minutes. The key itself is never shown here.</p>` +
+    (result ? unavailable(result) : "") +
+    (proposals || `<p class="muted">No key is proposed in this link.</p>`) +
+    `<details><summary>Approve by hand</summary>` +
+    postForm(
+      v.s,
+      `/deliveries/approve${e(query)}`,
+      input("entry_id", "Entry ID (from the Entries page)", { required: true, max: 40 }) +
+        input("node_client_id", "Service's vault ID", { value: "workload:", required: true, max: 80 }) +
+        input("service_name", "What the key is used as", { required: true, max: 200 }),
+      "Approve",
+    ) +
+    `</details><h2>Take back an approval</h2>` +
+    postForm(v.s, `/deliveries/revoke${e(query)}`, input("delivery_id", "Delivery ID", { required: true, max: 60 }), "Revoke", "danger");
+  return page({ title: "Key deliveries", body, session: v.s, notice: v.notice, status: v.status, script: true });
+}
+
 async function entriesPage(v: View): Promise<Response> {
   const result = await call(v, "admin_list_entries");
   const sections = listOf(result, "entries")
@@ -842,6 +912,28 @@ const FORM_ACTIONS: Readonly<Record<string, Action>> = {
     run: async (v, f) => noticeOf(await call(v, "admin_vault4_grant_revoke", { grant_id: f("grant_id") }), "Grant revoked."),
     render: enrollmentPage,
   },
+  "/deliveries/approve": {
+    run: async (v, f) => {
+      const result = await call(v, "admin_vault4_delivery_create", {
+        entry_id: f("entry_id"),
+        node_client_id: f("node_client_id"),
+        service_name: f("service_name"),
+        ttl_ms: DELIVERY_HOURS * 3_600_000,
+      });
+      const d = dataOf(result);
+      return d ? { ok: true, text: `Approved: ${String(d.service_name)}. The service can collect it once. Delivery ID ${String(d.delivery_id)}.` } : noticeOf(result, "");
+    },
+    render: deliveriesPage,
+  },
+  "/deliveries/revoke": {
+    run: async (v, f) => {
+      const result = await call(v, "admin_vault4_delivery_revoke", { delivery_id: f("delivery_id") });
+      const d = dataOf(result);
+      if (!d) return noticeOf(result, "");
+      return d.revoked === true ? { ok: true, text: "Approval taken back." } : { ok: false, text: "Nothing to take back: unknown, or already revoked." };
+    },
+    render: deliveriesPage,
+  },
   "/clients/scopes": {
     run: async (v, f, form) =>
       noticeOf(await call(v, "admin_set_client_scopes", { client_id: f("client_id"), scopes: form.getAll("scope") }), "Scopes updated. Reconnect this client to request newly granted permissions."),
@@ -956,6 +1048,7 @@ const GET_PAGES: Readonly<Record<string, (v: View) => Promise<Response>>> = {
   "/clients": clientsPage,
   "/grants": grantsPage,
   "/enrollment": enrollmentPage,
+  "/deliveries": deliveriesPage,
   "/entries": entriesPage,
   "/audit": (v) => auditPage(v),
   "/digest": (v) => digestPage(v),
