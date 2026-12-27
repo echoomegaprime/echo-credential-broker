@@ -126,6 +126,11 @@ const SCRIPT = String.raw`(function () {
       return;
     }
     if (state.phase === "cancelled") { main.appendChild(el("h1", "", "Cancelled")); main.appendChild(el("p", "muted", "Nothing was stored.")); return; }
+    if (state.phase === "unavailable") {
+      main.appendChild(el("h1", "", "Vault storage unavailable"));
+      main.appendChild(el("p", "note err", state.note));
+      return;
+    }
     if (state.phase === "error" || state.phase === "expired") {
       main.appendChild(el("h1", "", state.phase === "expired" ? "Card expired" : "Card unavailable"));
       main.appendChild(el("p", "note err", state.note));
@@ -227,6 +232,9 @@ const SCRIPT = String.raw`(function () {
         state.saved = { label: String(res.entry.label), at: new Date(res.saved_at || Date.now()).toLocaleString() };
         setPhase("saved");
         tellHost("ECHO Vault card " + id + ": the owner saved the credential. It is stored; use it with entry_use.");
+      } else if (res && res.error === "vault_unavailable") {
+        wipe();
+        setPhase("unavailable", "Vault could not confirm the save. Both screens use the same storage. Ask the assistant to check card status before trying again.", true);
       } else if (res && res.retryable && state.cap) {
         setPhase("ready", fixedNote(res.message) || "The vault did not accept that. Type it again.", true);
       } else {
@@ -260,6 +268,11 @@ const SCRIPT = String.raw`(function () {
     }).then(function (res) {
       var sc = res && res.structuredContent;
       var data = sc && sc.data;
+      if (sc && sc.error === "vault_unavailable") {
+        wipe();
+        setPhase("unavailable", "Wait for storage to recover before entering a value on either screen. Reopen this card to check again.", true);
+        return;
+      }
       var meta = res && res._meta && res._meta[META_KEY];
       if (!res || res.isError || !sc || sc.ok === false || !data || !meta || !CAP_RE.test(String(meta.cap))) {
         var why = sc && typeof sc.error === "string" ? " (" + sc.error.slice(0, 60) + ")" : "";
