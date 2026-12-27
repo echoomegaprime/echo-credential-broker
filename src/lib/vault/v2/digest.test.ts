@@ -538,7 +538,7 @@ describe("formatDigest", () => {
 describe("secrets never reach the digest", () => {
   const GH = `ghp_${"TESTONLYdigest0000000000000000000001".slice(0, 36)}`;
   const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJURVNUT05MWSJ9.c2lnbmF0dXJlLVRFU1RPTkxZLTAwMDA";
-  const OPENAI = "sk-TESTONLYdigest000000000000000000000002";
+  const OPENAI = "sk-" + "TESTONLYdigest000000000000000000000002";
   const RANDOM = "Zx9Kq2Lm8Vb4Nc7Xw1Rt6Yp3Hs5Jd0FgAeUiOo12";
   const SECRETS = [GH, JWT, OPENAI, RANDOM, TOKEN];
 

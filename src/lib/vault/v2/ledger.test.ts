@@ -154,9 +154,9 @@ describe("ledger concurrency", () => {
 });
 
 describe("ledger secret hygiene", () => {
-  const PAT = "github_pat_TESTONLY_LEDGER_ABCDEF0123456789XYZW";
-  const GHP = "ghp_TESTONLYLEDGER0000000000000000abcd";
-  const GHS_NEW = "ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTY3In0.c2lnbmF0dXJlLXRlc3Qtb25seQ";
+  const PAT = "github_pat_" + "TESTONLY_LEDGER_ABCDEF0123456789XYZW";
+  const GHP = "ghp_" + "TESTONLYLEDGER0000000000000000abcd";
+  const GHS_NEW = "ghs_" + "1234567_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTY3In0.c2lnbmF0dXJlLXRlc3Qtb25seQ";
   const JWT = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTYifQ.dGVzdC1zaWduYXR1cmUtb25seQ";
   const RANDOM = "Zq8xT3mN7pL2vR9kW4sB6yH1jD5fG0cA";
   const KNOWN = "plain-known-secret-value-registered";

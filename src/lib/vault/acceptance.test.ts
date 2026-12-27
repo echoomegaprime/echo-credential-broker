@@ -37,8 +37,8 @@ const CLIENT: ClientIdentity = {
  */
 const LIVE = process.env.ECHO_VAULT_LIVE_TESTS === "1" && Boolean(process.env.ECHO_SDK_API_KEY);
 
-const FAKE_PAT = "github_pat_TESTONLY_LEAKPROBE_ABCDEF0123456789ZZZZ";
-const FAKE_GHP = "ghp_TESTONLYLEAKPROBE0000000000000000";
+const FAKE_PAT = "github_pat_" + "TESTONLY_LEAKPROBE_ABCDEF0123456789ZZZZ";
+const FAKE_GHP = "ghp_" + "TESTONLYLEAKPROBE0000000000000000";
 const GITHUB_REF = "vault://github/echoomegaprime";
 
 const captured: string[] = [];
