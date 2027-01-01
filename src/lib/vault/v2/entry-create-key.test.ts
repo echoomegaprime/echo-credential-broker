@@ -547,26 +547,18 @@ describe("entry_create_key", () => {
   });
 
   it("removes the secret only when the name was taken", async () => {
-    for (const [code, kept] of [["entry_exists", 0], ["entry_store_failed", 1]] as const) {
-      const backend = new FakeVaultBackend();
-      let held = 0;
-      const counted = new Proxy(backend, {
-        get: (target, prop) => {
-          const value = Reflect.get(target, prop);
-          if (typeof value !== "function") return value;
-          return (...args: unknown[]) => {
-            if (prop === "put") held += 1;
-            if (prop === "destroy" || prop === "delete") held -= 1;
-            return (value as (...a: unknown[]) => unknown).apply(target, args);
-          };
-        },
-      });
+    for (const [code, kept] of [["entry_exists", false], ["entry_store_failed", true]] as const) {
+      // What the backend holds at the end: a destroyed secret is overwritten with random filler, not removed.
+      class Watched extends FakeVaultBackend {
+        values = () => [...this.secrets.values()];
+      }
+      const backend = new Watched();
       const entries = new Proxy(new MemoryEntryStore(), {
         get: (target, prop) => (prop === "insert" ? async () => Promise.reject(new EntryError(code, "no")) : (Reflect.get(target, prop) as (...a: unknown[]) => unknown).bind(target)),
       });
-      const deps: CardsDeps = { entries, cards: new MemoryCardStore(), backend: counted, ledger: async () => undefined, env: ENV };
+      const deps: CardsDeps = { entries, cards: new MemoryCardStore(), backend, ledger: async () => undefined, env: ENV };
       await assert.rejects(storeNewEntry({ site: SITE, account: "x", purpose: "test", kind: "api_key" }, NEW_SECRET, deps));
-      assert.equal(held > 0 ? 1 : 0, kept, code);
+      assert.equal(backend.values().includes(NEW_SECRET), kept, code);
     }
   });
 
