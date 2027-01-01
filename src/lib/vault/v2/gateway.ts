@@ -2241,7 +2241,7 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
     task,
   };
   const head =
-    `CREATE a new ${site} key named "${name}": ${request.shown}. Using "${sanitizeDisplayText(using.label, 60)}". ` +
+    `CREATE a new ${site} key named "${name}": ${request.shown}. Using the ${using.kind} "${sanitizeDisplayText(using.label, 60)}". ` +
     `The vault keeps it as "${entryLabel(identity.site, identity.account, identity.purpose)}". Task: `;
   if (head.length > 460) throw new ToolInputError("invalid_arguments", "the request is too long to show to the owner in full; use fewer permissions or a shorter new_purpose");
   const summary = `${head}${clip(task, 500 - head.length)}`;
@@ -2379,7 +2379,11 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
         }
         // The key can already be stored when only a closing ledger row failed: say so, or it would be made twice.
         const extra = { ...(state.stored ? { entry: agentEntryView(state.stored) } : {}), ...(state.keyId === null ? {} : { provider_key_id: state.keyId }) };
-        return { ledgered, audit, result: { ...entryFailure(err), entry_id: using.id, key_may_exist: state.connected && !state.stored, ...extra } };
+        const failure =
+          state.error === "key_stored_unledgered"
+            ? { ok: false as const, error: "ledger_unavailable", detail: "The new key is stored and works, but its own ledger row could not be written. Do not make it again." }
+            : entryFailure(err);
+        return { ledgered, audit, result: { ...failure, entry_id: using.id, key_may_exist: state.connected && !state.stored, ...extra } };
       }
     },
   };

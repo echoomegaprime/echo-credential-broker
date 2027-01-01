@@ -113,7 +113,7 @@ export function readCreatedKey(recipe: Pick<KeyRecipe, "secretField" | "idField"
   const secret =
     typeof value === "string" && value.length >= MIN_SECRET_LENGTH && value.length <= MAX_SECRET_LENGTH && recipe.keyPattern.test(value) ? value : null;
   const named = own(recipe.idField);
-  const id = typeof named === "string" && TEAM_ID.test(named) && !(secret ?? "").includes(named) ? named : null;
+  const id = typeof named === "string" && TEAM_ID.test(named) && !(typeof value === "string" ? value : "").includes(named) ? named : null;
   return { secret, id };
 }
 

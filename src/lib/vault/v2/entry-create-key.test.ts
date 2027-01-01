@@ -416,6 +416,7 @@ describe("entry_create_key", () => {
     await w.seed({ site: SITE, account: "manager", kind: "password", secret: "TESTONLY-fake-password-value" });
     const out = expectOk(await approveAndRun(w, createArgs()));
     assert.equal((out.used as Record<string, unknown>).kind, "api_key");
+    assert.ok((w.prompts().at(-1) ?? "").includes("Using the api_key"));
   });
 
   it("uses only key entries, and looks nothing up for a client without the scope", async () => {
@@ -534,7 +535,7 @@ describe("entry_create_key", () => {
     const out = (await w.call(AGENT, "entry_create_key", { ...createArgs({ task: "again" }), approval_id: ask.approval_id })) as unknown as Record<string, unknown>;
     w.setLedgerDown(null);
     assert.deepEqual([out.ok, out.key_may_exist], [false, false]);
-    assert.deepEqual([(out.entry as Record<string, unknown>).account, out.provider_key_id], ["phone-agent", KEY_ID]);
+    assert.deepEqual([(out.entry as Record<string, unknown>).account, out.provider_key_id, out.error], ["phone-agent", KEY_ID, "ledger_unavailable"]);
     // The row that did get written says that a key was stored.
     assert.equal((await w.keyRows()).at(-1)?.error, "key_stored_unledgered");
   });
@@ -544,6 +545,8 @@ describe("entry_create_key", () => {
     w.site.respond = () => w.site.json(200, { apiKey: "other-form", apiKeyId: KEY_ID });
     const out = expectFail(await approveAndRun(w, createArgs()), "key_not_found_in_answer") as Record<string, unknown>;
     assert.deepEqual([out.key_may_exist, out.provider_key_id], [true, KEY_ID]);
+    // An "id" that repeats the key field is the key, whatever form it has.
+    assert.deepEqual(readCreatedKey(keyRecipe(SITE), JSON.stringify({ apiKey: KEY_ID, apiKeyId: KEY_ID })), { secret: null, id: null });
   });
 
   it("removes the secret only when the name was taken", async () => {
