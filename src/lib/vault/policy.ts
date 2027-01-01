@@ -248,7 +248,8 @@ export function normalizeResourcePath(resource: string): string {
       code: "absolute_url_forbidden",
     });
   }
-  if (trimmed.includes("\\") || trimmed.includes("\0")) {
+  // URL parsing drops tabs and newlines, so "/.<tab>./x" would be checked as one path and sent as another.
+  if (trimmed.includes("\\") || [...trimmed].some((ch) => ch < " " || ch === "\u007f")) {
     throw Object.assign(new Error("invalid_resource"), {
       code: "invalid_resource",
     });

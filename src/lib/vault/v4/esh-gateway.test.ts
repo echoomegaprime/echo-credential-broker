@@ -401,6 +401,23 @@ describe("Vault 4 gateway wiring", () => {
       assert.equal((await w.v4.getGrant("grant-1"))?.uses, 0, "nothing may be spent");
     }
 
+    // Even a T3 grant inside a T3 envelope cannot stand in for the owner on entry_create_key,
+    // and a seat whose envelope stops below T3 cannot even ask.
+    {
+      const keyArgs = { service: "x.ai", account: "svc", team_id: "11111111-2222-4333-8444-555555555555", permissions: ["api-key:model:*"], new_account: "made", task: "make a key" };
+      const w = await makeWorld();
+      await seedSeat(w);
+      await w.seed("x.ai", "svc", "api_key");
+      await w.v4.registerVerifiedGrant(grant({ tier: "T3", maxUses: 1 }), NOW).catch(() => undefined);
+      for (const args of [{ ...keyArgs, ...grantArgs }, keyArgs]) {
+        const res = await w.call(seatIdentity, "entry_create_key", args);
+        assert.equal(res.ok, false, JSON.stringify(res));
+        if (!res.ok) assert.equal(res.error, "esh_denied");
+      }
+      assert.equal(w.siteCalls.length, 0, "the service must not be called");
+      assert.equal((await w.v4.getGrant("grant-1"))?.uses ?? 0, 0, "nothing may be spent");
+    }
+
     // T0 grant on entry_inject (the tool requires T3). Without the tier
     // check this spent a use and walked past the per-request Telegram
     // approval entry_inject otherwise demands.

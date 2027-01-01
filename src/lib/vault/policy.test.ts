@@ -30,6 +30,8 @@ describe("policy", () => {
     assert.throws(() => normalizeResourcePath("https://evil.example/steal"));
     assert.throws(() => normalizeResourcePath("//evil.example/steal"));
     assert.throws(() => normalizeResourcePath("/../../etc/passwd"));
+    // The URL parser removes these characters, which would turn the path into another one.
+    for (const hidden of ["\t", "\n", "\r", "\u007f"]) assert.throws(() => normalizeResourcePath(`/auth/.${hidden}./admin/keys`));
   });
 
   it("refuses to send a credential to an unapproved hostname", () => {

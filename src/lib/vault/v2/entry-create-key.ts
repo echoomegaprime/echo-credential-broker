@@ -2,14 +2,16 @@
 /**
  * entry_create_key: the pure parts.
  *
- * The tool asks a service to make a new key and stores that key as a new
- * entry. An existing entry authenticates one HTTPS request to its own site, and
- * the one field of the JSON answer that holds the new key goes straight into
- * the vault. Neither the agent nor the owner sees it, so nobody has to paste
- * it. gateway.ts (entryCreateKeyPlan) owns policy, approval and the request;
- * storeNewEntry below is the only part that writes.
+ * The tool asks a service to make a new key and stores it as a new entry, so
+ * nobody has to copy or paste it. Each supported service is a RECIPE in this
+ * file: the address, the request and the answer field that holds the key are
+ * code, never arguments. An agent that could name the field could have the key
+ * returned as something else, so it cannot. Adding a service is a reviewed code
+ * change.
  *
- * Nothing here logs, and no error message echoes answer content.
+ * gateway.ts (entryCreateKeyPlan) owns policy, approval and the request;
+ * storeNewEntry below is the only part that writes. Nothing here logs, and no
+ * error message echoes answer content.
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -26,22 +28,7 @@ import {
 } from "./cards.ts";
 
 export const CREATE_KEY_CAPABILITY = "vault.entry.create_key";
-export const CREATE_KEY_METHODS = ["POST", "PUT"] as const;
-export const CREATE_KEY_KINDS = ["api_key", "oauth_token"] as const satisfies readonly EntryKind[];
 export const DEFAULT_CREATE_KEY_PURPOSE = "created by the vault";
-
-/**
- * Official key-management hosts that are neither the site nor api.<site>. An
- * entry of that site may be sent there by entry_create_key only. Adding a host
- * is a code change, never an argument.
- */
-const KEY_HOSTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  "x.ai": ["management-api.x.ai"], // https://docs.x.ai/docs/management-api/auth
-});
-
-export function createKeyHosts(site: string): string[] {
-  return [site, `api.${site}`, ...(Object.hasOwn(KEY_HOSTS, site) ? KEY_HOSTS[site] : [])];
-}
 
 /** A refusal of the agent's arguments. `message` is safe to return. */
 export class CreateKeyInputError extends Error {
@@ -51,54 +38,83 @@ export class CreateKeyInputError extends Error {
   }
 }
 
-const PATH_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}(?:\.[A-Za-z_$][A-Za-z0-9_$-]{0,63}|\[\d{1,3}\]){0,7}$/;
+export interface KeyRequest {
+  host: string;
+  path: string;
+  bodyText: string;
+  /** What the owner is shown about the key, in full. */
+  shown: string;
+}
 
-/** `apiKey`, `data.key` or `keys[0].secret` → its steps. */
-export function parseFieldPath(name: string, value: unknown): Array<string | number> {
-  if (typeof value !== "string" || !PATH_PATTERN.test(value)) {
-    throw new CreateKeyInputError(`${name} must name one field of the JSON answer, such as apiKey, data.key or keys[0].secret`);
+interface KeyRecipe {
+  /** Builds the one request this service gets. Throws CreateKeyInputError. */
+  request(name: string, args: Record<string, unknown>): KeyRequest;
+  secretField: string;
+  idField: string;
+  keyPattern: RegExp;
+}
+
+const TEAM_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const XAI_PERMISSION = /^api-key:(?:model|endpoint):(?:\*|[a-z0-9][a-z0-9._/-]{0,39})$/;
+
+const RECIPES: Readonly<Record<string, KeyRecipe>> = Object.freeze({
+  // https://docs.x.ai/docs/management-api/auth ("Create an API key"), read 2027-01-01.
+  "x.ai": {
+    request(name, args) {
+      if (typeof args.team_id !== "string" || !TEAM_ID.test(args.team_id)) throw new CreateKeyInputError("team_id must be the x.ai team's ID, a lowercase UUID");
+      const acls = args.permissions;
+      if (!Array.isArray(acls) || acls.length < 1 || acls.length > 4 || !acls.every((acl) => typeof acl === "string" && XAI_PERMISSION.test(acl))) {
+        throw new CreateKeyInputError("permissions must be 1 to 4 entries such as api-key:model:* or api-key:endpoint:chat");
+      }
+      return {
+        host: "management-api.x.ai",
+        path: `/auth/teams/${args.team_id}/api-keys`,
+        bodyText: JSON.stringify({ name, acls }),
+        shown: `team ${args.team_id}, permissions ${acls.join(" ")}`,
+      };
+    },
+    secretField: "apiKey",
+    idField: "apiKeyId",
+    keyPattern: /^xai-[A-Za-z0-9_-]{20,500}$/,
+  },
+});
+
+export const CREATE_KEY_SERVICES: readonly string[] = Object.freeze(Object.keys(RECIPES));
+
+export function keyRecipe(service: unknown): KeyRecipe {
+  if (typeof service !== "string" || !Object.hasOwn(RECIPES, service)) {
+    throw new CreateKeyInputError(`service must be one of: ${CREATE_KEY_SERVICES.join(", ")}`);
   }
-  return [...value.matchAll(/[^.[\]]+/g)].map(([step], i) => (i > 0 && /^\d+$/.test(step) ? Number(step) : step));
+  return RECIPES[service];
 }
 
-/** The value at a path, own properties only. undefined when any step is missing. */
-export function fieldAt(body: unknown, steps: ReadonlyArray<string | number>): unknown {
-  let at: unknown = body;
-  for (const step of steps) {
-    if (at === null || typeof at !== "object" || !Object.hasOwn(at, step)) return undefined;
-    at = (at as Record<string | number, unknown>)[step];
+/** The name of the key at the service and of the new entry. Short and plain, so the owner sees all of it. */
+export function parseKeyName(value: unknown): string {
+  if (typeof value !== "string" || !/^[a-z0-9][a-z0-9._-]{1,39}$/.test(value)) {
+    throw new CreateKeyInputError("new_account must be 2 to 40 lowercase letters, digits, dots, dashes or underscores");
   }
-  return at;
+  return value;
 }
 
-/** One opaque printable string without spaces, long enough to be redacted everywhere. */
-export function isStorableKey(value: unknown): value is string {
-  return typeof value === "string" && value.length >= MIN_SECRET_LENGTH && value.length <= MAX_SECRET_LENGTH && /^[\x21-\x7e]+$/.test(value);
-}
-
-/** The provider's own id of the new key, for revoking it later. Null unless it is short, plain and unrelated to the key. */
-export function publicKeyId(value: unknown, secret: string | null): string | null {
-  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
-  if (typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) return null;
-  if (secret !== null && (secret.includes(id) || id.includes(secret))) return null;
-  return id;
-}
-
-/** Field names of an answer, no values: enough to correct secret_path, nothing to leak. */
-export function fieldNames(body: unknown, limit = 30): string[] {
-  const names: string[] = [];
-  const walk = (value: unknown, path: string, depth: number): void => {
-    if (depth > 4 || value === null || typeof value !== "object" || Array.isArray(value)) return;
-    for (const [key, child] of Object.entries(value)) {
-      if (names.length >= limit) return;
-      if (!/^[A-Za-z_$][A-Za-z0-9_$-]{0,39}$/.test(key)) continue;
-      const here = path ? `${path}.${key}` : key;
-      names.push(here);
-      walk(child, here, depth + 1);
-    }
-  };
-  walk(body, "", 0);
-  return names;
+/**
+ * The key and its public id from the RAW answer. `secret` is null when the
+ * answer has no key of that service's form; `id` is null unless it is short,
+ * plain and neither a key nor part of one.
+ */
+export function readCreatedKey(recipe: Pick<KeyRecipe, "secretField" | "idField" | "keyPattern">, text: string): { secret: string | null; id: string | null } {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { secret: null, id: null };
+  }
+  const own = (field: string): unknown => (body !== null && typeof body === "object" && Object.hasOwn(body, field) ? (body as Record<string, unknown>)[field] : undefined);
+  const value = own(recipe.secretField);
+  const secret =
+    typeof value === "string" && value.length >= MIN_SECRET_LENGTH && value.length <= MAX_SECRET_LENGTH && recipe.keyPattern.test(value) ? value : null;
+  const named = own(recipe.idField);
+  const id = typeof named === "string" && TEAM_ID.test(named) && !(secret ?? "").includes(named) ? named : null;
+  return { secret, id };
 }
 
 export interface NewEntryIdentity {
@@ -111,7 +127,8 @@ export interface NewEntryIdentity {
 /**
  * Write a secret that exists nowhere else, then its row, in the same order the
  * importer uses. The write is tried twice, because losing it means a live key
- * that nobody holds. A row that cannot be added takes the secret out again.
+ * that nobody holds. A row that was not added takes the secret out again; when
+ * that cannot be told, the secret stays, because it may be the only copy.
  */
 export async function storeNewEntry(identity: NewEntryIdentity, secret: string, deps: CardsDeps): Promise<EntryMetadata> {
   const v = openEntryVault(deps);
@@ -132,6 +149,10 @@ export async function storeNewEntry(identity: NewEntryIdentity, secret: string, 
       nowIso: v.nowIso,
     });
   } catch (err) {
+    // The row can be there even though the insert reported a failure. Destroying its secret would leave a dead entry.
+    const added = await v.entries.get(id).catch(() => undefined);
+    if (added) return added;
+    if (added === undefined) throw new EntryError("entry_store_unknown", "The new entry's row could not be confirmed");
     await v.destroySecret(row).catch(() => undefined);
     throw err;
   }

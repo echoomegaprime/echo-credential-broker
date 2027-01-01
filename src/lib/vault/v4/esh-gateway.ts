@@ -15,6 +15,7 @@
  *   <provider>.api.write (generic proxy non-GET)   entry.use       T2
  *   vault.entry.transfer                           entry.use       T3 (both entries scope-checked)
  *   vault.entry.inject                             entry.use       T3
+ *   vault.entry.create_key                         entry.use       T3 (ceiling only: never spends a grant)
  *
  * Provider-native tools (github_*, cloudflare_zone_get, …) are NOT v4
  * agent actions and stay governed by OAuth scopes + the policy engine
@@ -72,6 +73,11 @@ export interface EshMapping {
   tier: string;
   entryId: string | null;
   extraEntryIds: string[];
+  /**
+   * The owner's envelope still limits this tool, but no grant and no service
+   * envelope may stand in for the owner's own approval of the call.
+   */
+  ceilingOnly?: true;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -113,6 +119,8 @@ export function eshMappingFor(capability: string, params: Record<string, unknown
         extraEntryIds: to ? [to] : none,
       };
     }
+    case "vault.entry.create_key":
+      return { action: "entry.use", tier: "T3", entryId: str(params.entry_id), extraEntryIds: none, ceilingOnly: true };
     case "vault.entry.inject":
       return { action: "entry.use", tier: "T3", entryId: str(params.entry_id), extraEntryIds: none };
     default:
@@ -175,7 +183,7 @@ export async function applyEshGate(args: GateArgs): Promise<EshGateOutcome> {
 
   // 1. A presented grant is always fully checked, whatever the tool.
   if (args.grantId) {
-    if (!mapping) return deny("an ESH grant was presented for a tool it cannot authorize");
+    if (!mapping || mapping.ceilingOnly) return deny("an ESH grant was presented for a tool it cannot authorize");
     if (!args.sessionId) return deny("esh_session_id is required with esh_grant_id");
     try {
       const spend = await v4.store.authorizeAndSpend({
@@ -225,7 +233,7 @@ export async function applyEshGate(args: GateArgs): Promise<EshGateOutcome> {
 
   // 3. Workload client with a service envelope: spend substitutes for the
   //    per-request approval; out-of-envelope falls back to the policy path.
-  if (identity.kind === "workload" && mapping) {
+  if (identity.kind === "workload" && mapping && !mapping.ceilingOnly) {
     const envelope = await v4.services.getEnvelope(identity.client_id).catch(() => null);
     if (envelope) {
       try {
