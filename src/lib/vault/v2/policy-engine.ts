@@ -38,6 +38,7 @@
  *     vault.card.request    → vault.write      <provider>.api.read  → <provider>.read
  *     vault.card.open       → vault.write
  *     vault.entry.transfer  → vault.write
+ *     vault.entry.create_key → vault.write
  *     deploy.production     → deploy.write     email.send           → email.write
  *   Grantable scopes are oauth-server.ts SUPPORTED_SCOPES; a capability whose
  *   scope is not in that list (deploy.*, email.*, payment.*) cannot be reached
@@ -180,6 +181,9 @@ export const CAPABILITY_REGISTRY: Readonly<Record<string, Readonly<CapabilitySpe
   // entry_transfer). The receiving service may keep it. Tier 2 with no grant
   // path: approved per request, every time.
   "vault.entry.transfer": { tier: 2, access: "write" },
+  // Have a site make a new key and store it as a new entry (gateway.ts
+  // entry_create_key). Tier 2 with no grant path: approved per request, every time.
+  "vault.entry.create_key": { tier: 2, access: "write" },
   "github.api.write": { tier: 2, access: "write" },
   "cloudflare.api.write": { tier: 2, access: "write" },
   "openai.api.write": { tier: 2, access: "write" },
