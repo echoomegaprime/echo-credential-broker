@@ -1,0 +1,24 @@
+{
+ "id": "echo.vault.clip_status",
+ "description": "State of the current Vault clip transfer: armed, waiting_for_owner (with the pairing code to tell the owner), stored, name_taken, denied, expired and so on. Never returns a key.",
+ "target_url": "http://100.74.111.86:8978/clip/status",
+ "required_scope": "tier:1",
+ "danger_tier": 1,
+ "input_schema_json": {
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+   "transfer_id": {
+    "type": "string"
+   }
+  }
+ },
+ "handler_kind": "http",
+ "target_method": "POST",
+ "args_mode": "json_body",
+ "target_node": "quench",
+ "rate_cost": 1.0,
+ "is_builtin": false,
+ "lifecycle_status": "active",
+ "schema_version": 1
+}

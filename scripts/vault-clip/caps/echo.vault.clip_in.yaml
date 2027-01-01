@@ -1,0 +1,50 @@
+{
+ "id": "echo.vault.clip_in",
+ "description": "Move a key that is about to be copied into the ECHO Vault without anyone reading it. Takes a site and an account name, never a key. Returns state armed; then the next matching copy on QUENCH is taken, the clipboard is wiped, and the owner approves on Telegram. Follow with echo.vault.clip_status. On a provider page, run the page shield first and do not read the page while the key shows.",
+ "target_url": "http://100.74.111.86:8978/clip/start",
+ "required_scope": "vault.write",
+ "danger_tier": 3,
+ "input_schema_json": {
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+   "site",
+   "account"
+  ],
+  "properties": {
+   "site": {
+    "type": "string",
+    "description": "Domain of the service, e.g. x.ai"
+   },
+   "account": {
+    "type": "string",
+    "description": "Name of the new entry, 2 to 40 lowercase letters, digits, dots, dashes or underscores"
+   },
+   "wait_seconds": {
+    "type": "integer",
+    "minimum": 5,
+    "maximum": 180,
+    "default": 90,
+    "description": "How long to wait for the copy"
+   },
+   "take_current": {
+    "type": "boolean",
+    "default": false,
+    "description": "Use what is on the clipboard now instead of the next copy"
+   },
+   "preview": {
+    "type": "boolean",
+    "default": false,
+    "description": "Go through every step but store nothing"
+   }
+  }
+ },
+ "handler_kind": "http",
+ "target_method": "POST",
+ "args_mode": "json_body",
+ "target_node": "quench",
+ "rate_cost": 1.0,
+ "is_builtin": false,
+ "lifecycle_status": "active",
+ "schema_version": 1
+}

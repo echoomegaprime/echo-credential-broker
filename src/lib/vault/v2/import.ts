@@ -323,6 +323,8 @@ export interface ImportDeps extends CardsDeps {
   dryRun?: boolean;
   /** Ledger actor. Default "local:import". */
   actor?: string;
+  /** The owner approved these exact names: a taken one is `identity_conflict`, never stored under a changed name. */
+  exactNames?: boolean;
 }
 
 const STATUSES: readonly ImportStatus[] = [
@@ -413,7 +415,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportDeps): Promise<I
     // another node). That is a second credential, not a duplicate: give it the
     // fingerprint-suffixed account instead of dropping it.
     const suffix = `-${p.scan_fingerprint.slice(0, 8)}`;
-    const accounts = p.account.endsWith(suffix) ? [p.account] : [p.account, `${p.account.slice(0, 254 - suffix.length)}${suffix}`];
+    const accounts = deps.exactNames || p.account.endsWith(suffix) ? [p.account] : [p.account, `${p.account.slice(0, 254 - suffix.length)}${suffix}`];
     let outcome: "free" | "exists" | "conflict" | "store_down" = "conflict";
     let existingId: string | undefined;
     for (const account of accounts) {
@@ -507,7 +509,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportDeps): Promise<I
       }
     } catch (err) {
       const code = err instanceof EntryError ? err.code : "store_failed";
-      failure = code === "vault_unavailable" ? "vault_unavailable" : code === "entry_exists" ? "exists" : "store_failed";
+      failure = code === "vault_unavailable" ? "vault_unavailable" : code === "entry_exists" ? (deps.exactNames ? "identity_conflict" : "exists") : "store_failed";
       log.warn("vault_entry_import_failed", { site: p.site, error: code });
     }
     secret = null;
