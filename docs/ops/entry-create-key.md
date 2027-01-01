@@ -50,7 +50,8 @@ documents the fields.
 Every call needs its own approval on Telegram. The prompt starts with CREATE and
 shows the service, the key's name, the team and every permission, the entry used
 and the name the key is stored under. A request that does not fit in the prompt
-is refused. The approval is tied to all of it.
+is refused, and so is one where a name or permission looks like a secret, because
+the prompt would mask it. The approval is tied to all of it.
 
 A seat's envelope still limits this tool: it counts as `entry.use` at T3. No ESH
 grant and no service envelope can replace your approval.
@@ -64,8 +65,10 @@ grant and no service envelope can replace your approval.
 | `site_rejected_credential`, `site_forbidden`, `site_refused` | The service said no. The entry that was used is not flagged. |
 | `key_not_found_in_answer` | The service answered 2xx without a key of its own form. |
 | `key_created_not_stored` | The service made a key and the vault could not store it, after two tries. |
+| `ledger_unavailable` with an `entry` | The key is stored and works, but its own ledger row is missing. The used entry's row says `key_stored_unledgered`. Do not make the key again. |
 
-The service's answer is never returned, whatever the status.
+The service's answer is never returned, whatever the status. The one exception is
+the key's id (a UUID), as `provider_key_id`, so you can find the key at the service.
 
 `key_may_exist: true` means a live key may exist that the vault does not hold.
 Revoke it at the service before trying again. It is `true` after any 2xx without

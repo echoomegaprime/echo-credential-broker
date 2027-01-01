@@ -11,7 +11,7 @@ import { after, before, describe, it } from "node:test";
 import { FakeVaultBackend } from "../backend.ts";
 import { MemoryApprovalStore } from "./approvals.ts";
 import { handleCardRequest } from "./card-pages.ts";
-import { MemoryCardStore, MemoryEntryStore, type CardsDeps } from "./cards.ts";
+import { EntryError, MemoryCardStore, MemoryEntryStore, type CardsDeps } from "./cards.ts";
 import type { ClientIdentity, LedgerEntryInput } from "./contracts.ts";
 import { MemoryEntryGrantStore } from "./entry-grants.ts";
 import { CREATE_KEY_CAPABILITY, CREATE_KEY_SERVICES, CreateKeyInputError, keyRecipe, parseKeyName, readCreatedKey, storeNewEntry } from "./entry-create-key.ts";
@@ -404,6 +404,20 @@ describe("entry_create_key", () => {
     assert.equal(w.prompts().length, 0);
   });
 
+  it("refuses a request whose permission would be masked in the prompt", async () => {
+    const w = await world();
+    const hidden = `api-key:model:${["sk", "a".repeat(40)].join("-")}`;
+    expectFail(await w.call(AGENT, "entry_create_key", createArgs({ permissions: [hidden] })), "invalid_arguments");
+    assert.deepEqual([w.prompts().length, w.site.calls.length], [0, 0]);
+  });
+
+  it("picks the key of an account that also has a password", async () => {
+    const w = await world();
+    await w.seed({ site: SITE, account: "manager", kind: "password", secret: "TESTONLY-fake-password-value" });
+    const out = expectOk(await approveAndRun(w, createArgs()));
+    assert.equal((out.used as Record<string, unknown>).kind, "api_key");
+  });
+
   it("uses only key entries, and looks nothing up for a client without the scope", async () => {
     const w = await world("password");
     expectFail(await w.call(AGENT, "entry_create_key", createArgs()), "entry_kind_not_usable");
@@ -520,7 +534,40 @@ describe("entry_create_key", () => {
     const out = (await w.call(AGENT, "entry_create_key", { ...createArgs({ task: "again" }), approval_id: ask.approval_id })) as unknown as Record<string, unknown>;
     w.setLedgerDown(null);
     assert.deepEqual([out.ok, out.key_may_exist], [false, false]);
-    assert.equal((out.entry as Record<string, unknown>).account, "phone-agent");
+    assert.deepEqual([(out.entry as Record<string, unknown>).account, out.provider_key_id], ["phone-agent", KEY_ID]);
+    // The row that did get written says that a key was stored.
+    assert.equal((await w.keyRows()).at(-1)?.error, "key_stored_unledgered");
+  });
+
+  it("gives the key's id when the answer holds no key it recognises", async () => {
+    const w = await world();
+    w.site.respond = () => w.site.json(200, { apiKey: "other-form", apiKeyId: KEY_ID });
+    const out = expectFail(await approveAndRun(w, createArgs()), "key_not_found_in_answer") as Record<string, unknown>;
+    assert.deepEqual([out.key_may_exist, out.provider_key_id], [true, KEY_ID]);
+  });
+
+  it("removes the secret only when the name was taken", async () => {
+    for (const [code, kept] of [["entry_exists", 0], ["entry_store_failed", 1]] as const) {
+      const backend = new FakeVaultBackend();
+      let held = 0;
+      const counted = new Proxy(backend, {
+        get: (target, prop) => {
+          const value = Reflect.get(target, prop);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            if (prop === "put") held += 1;
+            if (prop === "destroy" || prop === "delete") held -= 1;
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      const entries = new Proxy(new MemoryEntryStore(), {
+        get: (target, prop) => (prop === "insert" ? async () => Promise.reject(new EntryError(code, "no")) : (Reflect.get(target, prop) as (...a: unknown[]) => unknown).bind(target)),
+      });
+      const deps: CardsDeps = { entries, cards: new MemoryCardStore(), backend: counted, ledger: async () => undefined, env: ENV };
+      await assert.rejects(storeNewEntry({ site: SITE, account: "x", purpose: "test", kind: "api_key" }, NEW_SECRET, deps));
+      assert.equal(held > 0 ? 1 : 0, kept, code);
+    }
   });
 
   it("does not let an ESH grant or a service envelope stand in for the owner", () => {

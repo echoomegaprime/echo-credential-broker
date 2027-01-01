@@ -2159,6 +2159,23 @@ async function entryTransferPlan(a: Record<string, unknown>, env: Env): Promise<
 // entry_create_key: a service makes a key, the vault keeps it (entry-create-key.ts)
 // ---------------------------------------------------------------------------
 
+/** The entry that authenticates the request. An account that also holds a password or cookie still means its key. */
+async function resolveKeyEntry(site: string, account: string | undefined, cards: GatewayDeps["cards"]): Promise<EntryMetadata> {
+  try {
+    return await resolveEntry({ site, account }, cards);
+  } catch (err) {
+    if (!account || !(err instanceof EntryError) || err.code !== "ambiguous_entry") throw err;
+  }
+  for (const kind of ["api_key", "oauth_token"] as const) {
+    try {
+      return await resolveEntry({ site, account, kind }, cards);
+    } catch (err) {
+      if (!(err instanceof EntryError) || err.code !== "entry_not_found") throw err;
+    }
+  }
+  throw new EntryError("entry_kind_not_usable", "that account has no api_key or oauth_token entry");
+}
+
 /**
  * `entry_create_key`: tier 2 (`vault.entry.create_key`), so EVERY call is
  * escalated and approved by the owner; there is no consent grant, and no ESH
@@ -2201,7 +2218,7 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
   let using: EntryMetadata;
   let identity: NewEntryIdentity;
   try {
-    using = await resolveEntry({ site, account }, env.deps.cards);
+    using = await resolveKeyEntry(site, account, env.deps.cards);
     identity = { site, account: normalizeAccount(name), purpose: normalizePurpose(optStr(a, "new_purpose") ?? DEFAULT_CREATE_KEY_PURPOSE), kind: "api_key" };
     await assertIdentityFree(identity, env.deps.cards ?? {});
   } catch (err) {
@@ -2228,6 +2245,10 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
     `The vault keeps it as "${entryLabel(identity.site, identity.account, identity.purpose)}". Task: `;
   if (head.length > 460) throw new ToolInputError("invalid_arguments", "the request is too long to show to the owner in full; use fewer permissions or a shorter new_purpose");
   const summary = `${head}${clip(task, 500 - head.length)}`;
+  // A name or permission shaped like a secret would be masked in the prompt, and the owner would approve something unseen.
+  if (!sanitizeDisplayText(summary, 1000).startsWith(head)) {
+    throw new ToolInputError("invalid_arguments", "part of the request looks like a secret and would be hidden from the owner; use plain names and permissions");
+  }
   const resource = clip(`entry:${using.site}/${using.account}=>new:${identity.site}/${identity.account}`, MAX_RESOURCE);
 
   return {
@@ -2278,12 +2299,13 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
                 onRawBody: (status, text) => {
                   state.status = status;
                   const got = readCreatedKey(recipe, text);
+                  // Kept even when no key is recognised: it is how the owner finds the key to revoke.
+                  if (status >= 200 && status < 300 && got.id !== secret) state.keyId = got.id;
                   if (got.secret === null || got.secret === secret) return;
                   registerSecretForRedaction(got.secret);
                   for (const form of transferRedactionForms(got.secret)) registerSecretForRedaction(form);
                   if (status < 200 || status >= 300) return;
                   created = got.secret;
-                  state.keyId = got.id;
                 },
               },
               env.deps,
@@ -2305,8 +2327,9 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
               state.error = response.status === 401 ? "site_rejected_credential" : response.status === 403 ? "site_forbidden" : "site_refused";
             }
             if (state.stored) {
-              // The new entry's own row. The one useEntry writes next belongs to the entry that was used.
-              await ledger(
+              // The new entry's own row. The one useEntry writes next belongs to the entry that was used; if this
+              // row cannot be written, that next one is the only record that a key was stored, so it says so.
+              const own = ledger(
                 row({
                   client_id: env.identity.client_id,
                   capability,
@@ -2319,6 +2342,10 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
                   duration_ms: Date.now() - started,
                 }),
               );
+              await own.catch(() => {
+                state.error = "key_stored_unledgered";
+                throw new EntryError("ledger_unavailable", "The new key was stored, but its ledger row could not be written");
+              });
             }
             return response.status;
           },
@@ -2351,7 +2378,7 @@ async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise
           return { ledgered, audit, result: { ok: false, error: err.code, detail: "Nothing was sent.", key_may_exist: false } };
         }
         // The key can already be stored when only a closing ledger row failed: say so, or it would be made twice.
-        const extra = state.stored ? { entry: agentEntryView(state.stored) } : {};
+        const extra = { ...(state.stored ? { entry: agentEntryView(state.stored) } : {}), ...(state.keyId === null ? {} : { provider_key_id: state.keyId }) };
         return { ledgered, audit, result: { ...entryFailure(err), entry_id: using.id, key_may_exist: state.connected && !state.stored, ...extra } };
       }
     },

@@ -255,7 +255,7 @@ export function normalizeResourcePath(resource: string): string {
     });
   }
   const decoded = decodeURIComponent(trimmed);
-  if (decoded.includes("://") || /(?:^|\/)\.\.(?:\/|$)/.test(decoded)) {
+  if (decoded.includes("://") || /(?:^|\/)\.\.(?:[/?#]|$)/.test(decoded)) {
     throw Object.assign(new Error("invalid_resource"), {
       code: "invalid_resource",
     });

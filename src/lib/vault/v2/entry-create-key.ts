@@ -127,8 +127,9 @@ export interface NewEntryIdentity {
 /**
  * Write a secret that exists nowhere else, then its row, in the same order the
  * importer uses. The write is tried twice, because losing it means a live key
- * that nobody holds. A row that was not added takes the secret out again; when
- * that cannot be told, the secret stays, because it may be the only copy.
+ * that nobody holds. The secret is taken out again only when the store says the
+ * name was taken. After any other failure the row may still arrive, so the
+ * secret stays: it may be the only copy.
  */
 export async function storeNewEntry(identity: NewEntryIdentity, secret: string, deps: CardsDeps): Promise<EntryMetadata> {
   const v = openEntryVault(deps);
@@ -152,8 +153,7 @@ export async function storeNewEntry(identity: NewEntryIdentity, secret: string, 
     // The row can be there even though the insert reported a failure. Destroying its secret would leave a dead entry.
     const added = await v.entries.get(id).catch(() => undefined);
     if (added) return added;
-    if (added === undefined) throw new EntryError("entry_store_unknown", "The new entry's row could not be confirmed");
-    await v.destroySecret(row).catch(() => undefined);
+    if (err instanceof EntryError && err.code === "entry_exists") await v.destroySecret(row).catch(() => undefined);
     throw err;
   }
 }
