@@ -3,7 +3,7 @@
  "description": "Move a key that is about to be copied into the ECHO Vault without anyone reading it. Takes a site and an account name, never a key. Returns state armed; then the next matching copy on QUENCH is taken, the clipboard is wiped, and the owner approves on Telegram. Follow with echo.vault.clip_status. On a provider page, run the page shield first and do not read the page while the key shows.",
  "target_url": "http://100.74.111.86:8978/clip/start",
  "required_scope": "vault.write",
- "danger_tier": 3,
+ "danger_tier": 2,
  "input_schema_json": {
   "type": "object",
   "additionalProperties": false,
