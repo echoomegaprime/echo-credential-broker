@@ -99,15 +99,18 @@ import {
 } from "./approvals.ts";
 import {
   CardError,
+  deleteEntry,
   ENTRY_KINDS,
   EntryError,
-  MIN_SECRET_LENGTH,
+  entryLabel,
   flagForReentry,
   getCardStatus,
+  getEntryMetadata,
   listEntries,
   listRotationDue,
-  deleteEntry,
-  getEntryMetadata,
+  MIN_SECRET_LENGTH,
+  normalizeAccount,
+  normalizePurpose,
   refreshCookieJar,
   requestCard,
   resolveEntry,
@@ -121,6 +124,19 @@ import { CARD_WIDGET_URI } from "./chat-card-widget.ts";
 import type { CapabilityRequest, ClientIdentity, LedgerEntryInput, PolicyDecision } from "./contracts.ts";
 import { buildDigest, DigestError, formatDigest, resolveDigestWindow, sendDigest, type DigestDeps } from "./digest.ts";
 import { getDefaultEntryGrantStore, listEntryGrants, revokeEntryGrant, type EntryGrantStore } from "./entry-grants.ts";
+import {
+  assertIdentityFree,
+  CREATE_KEY_CAPABILITY,
+  CREATE_KEY_SERVICES,
+  CreateKeyInputError,
+  DEFAULT_CREATE_KEY_PURPOSE,
+  keyRecipe,
+  parseKeyName,
+  readCreatedKey,
+  storeNewEntry,
+  type KeyRequest,
+  type NewEntryIdentity,
+} from "./entry-create-key.ts";
 import {
   buildTransferBody,
   locatePlaceholder,
@@ -594,6 +610,29 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([
         task: { type: "string", description: "What you are doing and why. Required; shown to the owner and recorded in the audit ledger.", maxLength: 300 },
       },
       ["from_site", "to_site", "method", "url_path", "body", "task"],
+    ),
+  },
+  {
+    name: "entry_create_key",
+    description:
+      `Ask a service to make a NEW key and store it as a new entry, so nobody has to copy or paste it. Services: ${CREATE_KEY_SERVICES.join(", ")}. The broker knows the address, the request and the answer of each one; you choose only the name, the permissions and the entry that authenticates it. For x.ai that entry must hold a MANAGEMENT key, not an inference key. The key is never returned, and neither is the service's answer: you get the new entry's metadata and the service's own id of the key. Refused before sending when the vault already has an entry with that name. Needs scope vault.write and the owner's Telegram approval on EVERY call: the first call returns \`approval_required\`; call again with the same arguments plus approval_id. Each approved call makes a real key. \`key_may_exist: true\` means a live key may exist that the vault does not hold: tell the owner to revoke it at the service before trying again.`,
+    inputSchema: schema(
+      {
+        service: { type: "string", enum: CREATE_KEY_SERVICES, description: "Who makes the key. The new entry gets this site." },
+        account: { type: "string", description: "Which existing entry of that service authenticates the request. Default: the service's default entry." },
+        team_id: { type: "string", description: "x.ai: the team the key is for (a UUID)." },
+        permissions: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 4,
+          description: "x.ai: what the key may do, e.g. api-key:model:* and api-key:endpoint:*. Ask for no more than the job needs. All of it is shown to the owner.",
+        },
+        new_account: { type: "string", description: "Name of the key and of the new entry, e.g. phone-agent. 2 to 40 lowercase letters, digits, dots, dashes or underscores." },
+        new_purpose: { type: "string", description: "Short tag for the new entry." },
+        task: { type: "string", description: "What you are doing and why. Required; shown to the owner and recorded in the audit ledger.", maxLength: 300 },
+      },
+      ["service", "new_account", "task"],
     ),
   },
   {
@@ -1308,6 +1347,11 @@ interface SiteRequest {
    * the jar, with the new canonical jar JSON — a secret — and its metadata. Must not throw.
    */
   persistJar?: (jarJson: string, summary: CookieJarSummary) => Promise<void>;
+  /**
+   * entry_create_key only: the answer's text BEFORE redaction, so the new key can be taken out and
+   * armed for redaction before anything else reads the answer. Server-side only. Must not throw.
+   */
+  onRawBody?: (status: number, text: string) => void;
 }
 
 /** A refusal decided before any network activity; `code` becomes the tool error. */
@@ -1432,6 +1476,7 @@ async function siteRequest(
     }
   }
   const raw = await readLimited(res, ENTRY_USE_LIMITS.maxResponseBytes);
+  req.onRawBody?.(res.status, raw.toString("utf8"));
   const text = redactString(raw.toString("utf8"));
   const contentType = res.headers.get("content-type");
   let body: unknown = null;
@@ -2111,6 +2156,240 @@ async function entryTransferPlan(a: Record<string, unknown>, env: Env): Promise<
 }
 
 // ---------------------------------------------------------------------------
+// entry_create_key: a service makes a key, the vault keeps it (entry-create-key.ts)
+// ---------------------------------------------------------------------------
+
+/** The entry that authenticates the request. An account that also holds a password or cookie still means its key. */
+async function resolveKeyEntry(site: string, account: string | undefined, cards: GatewayDeps["cards"]): Promise<EntryMetadata> {
+  try {
+    return await resolveEntry({ site, account }, cards);
+  } catch (err) {
+    if (!account || !(err instanceof EntryError) || err.code !== "ambiguous_entry") throw err;
+  }
+  for (const kind of ["api_key", "oauth_token"] as const) {
+    try {
+      return await resolveEntry({ site, account, kind }, cards);
+    } catch (err) {
+      if (!(err instanceof EntryError) || err.code !== "entry_not_found") throw err;
+    }
+  }
+  throw new EntryError("entry_kind_not_usable", "that account has no api_key or oauth_token entry");
+}
+
+/**
+ * `entry_create_key`: tier 2 (`vault.entry.create_key`), so EVERY call is
+ * escalated and approved by the owner; there is no consent grant, and no ESH
+ * grant or service envelope can stand in for the approval. The request comes
+ * from a recipe, so the approval prompt can show all of it. The new key exists
+ * only inside the useEntry callback below: it is read from the raw answer,
+ * armed for redaction and stored before the callback returns. The service's
+ * answer is never returned, whatever its status.
+ */
+async function entryCreateKeyPlan(a: Record<string, unknown>, env: Env): Promise<Plan> {
+  const capability = CREATE_KEY_CAPABILITY;
+  const task = sanitizeDisplayText(reqStr(a, "task"), 300);
+  if (!task) throw new ToolInputError("invalid_task", "task: describe what you are doing and why");
+  let recipe: ReturnType<typeof keyRecipe>;
+  let name: string;
+  let request: KeyRequest;
+  try {
+    recipe = keyRecipe(a.service);
+    name = parseKeyName(a.new_account);
+    request = recipe.request(name, a);
+  } catch (err) {
+    if (err instanceof CreateKeyInputError) throw new ToolInputError("invalid_arguments", err.message);
+    throw err;
+  }
+  const site = String(a.service);
+  const account = optStr(a, "account");
+  // Without the scope the policy engine denies; do not resolve (or confirm the existence of) any entry first.
+  const scope = requiredScope(capability);
+  if (!scope || !env.identity.scopes.includes(scope)) {
+    return {
+      capability,
+      resource: clip(`entry:${site}/${account ? sanitizeDisplayText(account, 200) : "default"}`, MAX_RESOURCE),
+      params: { service: site, task },
+      summary: "",
+      task,
+      run: async () => ({ result: { ok: false, error: "missing_scope" } }),
+    };
+  }
+
+  let using: EntryMetadata;
+  let identity: NewEntryIdentity;
+  try {
+    using = await resolveKeyEntry(site, account, env.deps.cards);
+    identity = { site, account: normalizeAccount(name), purpose: normalizePurpose(optStr(a, "new_purpose") ?? DEFAULT_CREATE_KEY_PURPOSE), kind: "api_key" };
+    await assertIdentityFree(identity, env.deps.cards ?? {});
+  } catch (err) {
+    if (err instanceof EntryError) throw new ToolInputError(err.code, err.message);
+    throw err;
+  }
+  if (using.kind !== "api_key" && using.kind !== "oauth_token") {
+    throw new ToolInputError("entry_kind_not_usable", "the entry that authenticates the request must be an api_key or oauth_token entry");
+  }
+
+  // Everything the owner approves is bound here, and everything that matters about the key is in the summary, uncut.
+  const params: Record<string, unknown> = {
+    entry_id: using.id,
+    method: "POST",
+    host: request.host,
+    url_path: request.path,
+    body_sha256: sha256(request.bodyText),
+    new_account: identity.account,
+    new_purpose: identity.purpose,
+    task,
+  };
+  const head =
+    `CREATE a new ${site} key named "${name}": ${request.shown}. Using the ${using.kind} "${sanitizeDisplayText(using.label, 60)}". ` +
+    `The vault keeps it as "${entryLabel(identity.site, identity.account, identity.purpose)}". Task: `;
+  if (head.length > 460) throw new ToolInputError("invalid_arguments", "the request is too long to show to the owner in full; use fewer permissions or a shorter new_purpose");
+  const summary = `${head}${clip(task, 500 - head.length)}`;
+  // A name or permission shaped like a secret would be masked in the prompt, and the owner would approve something unseen.
+  if (!sanitizeDisplayText(summary, 1000).startsWith(head)) {
+    throw new ToolInputError("invalid_arguments", "part of the request looks like a secret and would be hidden from the owner; use plain names and permissions");
+  }
+  const resource = clip(`entry:${using.site}/${using.account}=>new:${identity.site}/${identity.account}`, MAX_RESOURCE);
+
+  return {
+    capability,
+    resource,
+    params,
+    summary,
+    task,
+    run: async (ctx) => {
+      const ledger = env.deps.ledger ?? appendLedger;
+      const audit: Audit = { credential_ref: using.ref };
+      const state: { connected: boolean; status: number | null; error: string | null; stored: EntryMetadata | null; keyId: string | null } = {
+        connected: false,
+        status: null,
+        error: null,
+        stored: null,
+        keyId: null,
+      };
+      let ledgered = false;
+      const revoke = "Look for the new key at the service and revoke it before trying again.";
+      const row = (input: LedgerEntryInput): LedgerEntryInput => ({
+        ...input,
+        capability,
+        task,
+        resource,
+        ...(state.status === null ? {} : { http_status: state.status }),
+        ...(state.error === null ? {} : { result: "error" as const, error: state.error }),
+      });
+      try {
+        const used = await useEntry(
+          using.id,
+          env.identity,
+          task,
+          async (secret, meta) => {
+            const started = Date.now();
+            if (secret.trim().length < MIN_SECRET_LENGTH) throw new SitePreflightError("entry_secret_unprotectable");
+            let created: string | null = null;
+            const response = await siteRequest(
+              secret,
+              meta,
+              {
+                host: request.host,
+                method: "POST",
+                path: request.path,
+                bodyText: request.bodyText,
+                contentType: "application/json",
+                onConnect: () => void (state.connected = true),
+                onRawBody: (status, text) => {
+                  state.status = status;
+                  const got = readCreatedKey(recipe, text);
+                  // Kept even when no key is recognised: it is how the owner finds the key to revoke.
+                  if (status >= 200 && status < 300 && got.id !== secret) state.keyId = got.id;
+                  if (got.secret === null || got.secret === secret) return;
+                  registerSecretForRedaction(got.secret);
+                  for (const form of transferRedactionForms(got.secret)) registerSecretForRedaction(form);
+                  if (status < 200 || status >= 300) return;
+                  created = got.secret;
+                },
+              },
+              env.deps,
+            );
+            state.status = response.status;
+            if (response.status >= 200 && response.status < 300) {
+              if (created === null) state.error = "key_not_found_in_answer";
+              else {
+                try {
+                  state.stored = await storeNewEntry(identity, created, env.deps.cards ?? {});
+                } catch (err) {
+                  log.error("vault_created_key_not_stored", { host: request.host, error: err instanceof EntryError ? err.code : "store_failed" });
+                  state.error = "key_created_not_stored";
+                }
+              }
+              created = null;
+            } else {
+              // A 401 does not flag the entry: an inference key sent to a management host is the wrong key, not a dead one.
+              state.error = response.status === 401 ? "site_rejected_credential" : response.status === 403 ? "site_forbidden" : "site_refused";
+            }
+            if (state.stored) {
+              // The new entry's own row. The one useEntry writes next belongs to the entry that was used; if this
+              // row cannot be written, that next one is the only record that a key was stored, so it says so.
+              const own = ledger(
+                row({
+                  client_id: env.identity.client_id,
+                  capability,
+                  resource,
+                  credential_ref: state.stored.ref,
+                  decision: ctx.decision.decision,
+                  tier: ctx.decision.tier,
+                  approval_id: ctx.approvalId,
+                  result: "ok",
+                  duration_ms: Date.now() - started,
+                }),
+              );
+              await own.catch(() => {
+                state.error = "key_stored_unledgered";
+                throw new EntryError("ledger_unavailable", "The new key was stored, but its ledger row could not be written");
+              });
+            }
+            return response.status;
+          },
+          {
+            ...env.deps.cards,
+            decision: ctx.decision.decision,
+            tier: ctx.decision.tier,
+            approval_id: ctx.approvalId,
+            ledger: async (input: LedgerEntryInput) => {
+              ledgered = true;
+              await ledger(row(input));
+            },
+          },
+        );
+        const status = used.result;
+        audit.http_status = status;
+        const id = state.keyId === null ? {} : { provider_key_id: state.keyId };
+        if (state.stored) return { ledgered, audit, result: { ok: true, data: { entry: agentEntryView(state.stored), used: agentEntryView(used.entry), status, ...id } } };
+        // 2xx: made, or probably made. 3xx and 5xx: the service may have acted before it failed. 4xx: refused.
+        const mayExist = status < 400 || status >= 500;
+        const detail =
+          state.error === "key_created_not_stored"
+            ? `The service made a key, but the vault could not store it. ${revoke}`
+            : state.error === "key_not_found_in_answer"
+              ? `The service answered ${status} without a key the vault recognises. ${revoke}`
+              : `${request.host} answered ${status}. No key was stored, and the entry that was used is unchanged.${mayExist ? ` ${revoke}` : ""}`;
+        return { ledgered, audit, result: { ok: false, error: state.error ?? "site_refused", detail, status, key_may_exist: mayExist, entry_id: using.id, ...id } };
+      } catch (err) {
+        if (err instanceof SitePreflightError) {
+          return { ledgered, audit, result: { ok: false, error: err.code, detail: "Nothing was sent.", key_may_exist: false } };
+        }
+        // The key can already be stored when only a closing ledger row failed: say so, or it would be made twice.
+        const extra = { ...(state.stored ? { entry: agentEntryView(state.stored) } : {}), ...(state.keyId === null ? {} : { provider_key_id: state.keyId }) };
+        const failure =
+          state.error === "key_stored_unledgered"
+            ? { ok: false as const, error: "ledger_unavailable", detail: "The new key is stored and works, but its own ledger row could not be written. Do not make it again." }
+            : entryFailure(err);
+        return { ledgered, audit, result: { ...failure, entry_id: using.id, key_may_exist: state.connected && !state.stored, ...extra } };
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Tool → plan
 // ---------------------------------------------------------------------------
 
@@ -2777,6 +3056,7 @@ const PLANNERS: Readonly<Record<string, Planner>> = Object.freeze({
   },
   entry_inject: (a, env) => entryInjectPlan(a, env),
   entry_transfer: entryTransferPlan,
+  entry_create_key: entryCreateKeyPlan,
   // Browser injectors (injector.ts). The enroll result carries the injector token ONCE, under a key
   // the result redaction does not blank ("injector_token"); it is never ledgered or logged.
   admin_enroll_injector: (a, env) => {
