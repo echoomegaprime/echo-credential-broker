@@ -45,10 +45,9 @@ describe("vault clip: page shield", { skip: CHROME ? false : "no browser" }, () 
     await fresh();
     await page.evaluate((k) => {
       const i = Object.assign(document.createElement("input"), { value: k, readOnly: true });
-      const t = Object.assign(document.createElement("textarea"), { value: k });
+      const t = Object.assign(document.createElement("textarea"), { value: k, readOnly: true });
       document.querySelector("#box").append(i, t);
     }, KEY);
-    await page.waitForTimeout(120);
     assert.ok(!(await seen()).includes(KEY.slice(4, 16)));
     assert.ok(!(await page.evaluate(() => [...document.querySelectorAll("input,textarea")].map((e) => e.value).join())).includes("xai-"));
     await page.click("#echo-vault-copy");
@@ -84,5 +83,99 @@ describe("vault clip: page shield", { skip: CHROME ? false : "no browser" }, () 
     assert.equal(await clipboard(), "before");
     const globals = await page.evaluate(() => Object.keys(window).map((n) => { try { return String(window[n]); } catch { return ""; } }).join("\n"));
     assert.ok(!globals.includes("xai-"));
+  });
+
+  const put = (html) => page.evaluate((h) => (document.querySelector("#box").innerHTML = h), html);
+  const button = () => page.locator("#echo-vault-copy");
+  const handedOver = async () => {
+    await button().click();
+    return clipboard();
+  };
+
+  it("hides a key next to a web address, in a sample line, and with a full stop after it", async () => {
+    const samples = [
+      `curl https://api.x.ai/v1/models -H "Authorization: Bearer ${KEY}"`,
+      `https://example.com/?key=${KEY}&x=1`,
+      `XAI_API_KEY=${KEY}`,
+      `Your token is ${KEY}.`,
+      `{"key":"${KEY}"}`,
+    ];
+    for (const sample of samples) {
+      await fresh();
+      await page.evaluate((t) => (document.querySelector("#box").textContent = t), sample);
+      assert.ok(!(await seen()).includes(KEY.slice(4, 16)), sample);
+      assert.equal(await handedOver(), KEY, sample);
+    }
+  });
+
+  it("hands over the whole secret key, never a public, shortened or half one", async () => {
+    const telegram = "1234567890:" + "AAE" + "h9Gk2Lm4Np6Qr8St0Uv1Wx3Yz5Ab7Cd9E";
+    await fresh();
+    await put(`<p>${telegram}</p>`);
+    assert.equal(await handedOver(), telegram);
+
+    const secret = "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0";
+    await fresh();
+    await put(`<p>${secret}</p><p>${"pk_" + "live_" + "z9Y8x7W6v5U4t3S2r1Q0"}</p>`);
+    assert.equal(await handedOver(), secret);
+
+    await fresh();
+    await put(`<p>${KEY}</p><p>xai-aB3dE6gH9jK2m...3lM6</p><p>risk-assessment-overview-2027</p>`);
+    assert.equal(await handedOver(), KEY);
+    assert.match(await page.locator("#box").innerText(), /risk-assessment-overview-2027/);
+
+    await fresh();
+    await put(`<p>${KEY}</p><p>${KEY.replace("aB3", "zZ9")}</p>`);
+    assert.ok(await button().isHidden(), "two keys: no guessing");
+  });
+
+  it("leaves the page's forms alone", async () => {
+    await fresh();
+    const token = "Zx8Yw7Vu6Ts5Rq4Po3Nm2Lk1Ji0Hg9Fe8";
+    await put(`<form><input type=hidden name=csrf value="${token}"><textarea name="g-recaptcha-response"></textarea><input name=label></form>`);
+    await page.evaluate((t) => (document.querySelector("textarea").value = t), token);
+    await page.fill("input[name=label]", "echo-phone-agent-2027-01-01a");
+    await page.waitForTimeout(250);
+    const form = await page.evaluate(() => Object.fromEntries(new FormData(document.querySelector("form"))));
+    assert.deepEqual(form, { csrf: token, "g-recaptcha-response": token, label: "echo-phone-agent-2027-01-01a" });
+    assert.equal(await page.locator("input[name=csrf]").getAttribute("type"), "hidden");
+    assert.ok(await button().isHidden());
+  });
+
+  it("hides copies in attributes, late shadow roots, and a field set by a script, at once", async () => {
+    await fresh();
+    await put(`<clipboard-copy value="${KEY}" data-key="${KEY}"></clipboard-copy><span data-x="${PLAIN}"></span><div id=host></div><input id=f readonly>`);
+    const now = await page.evaluate(
+      ([k, p]) => {
+        document.querySelector("#f").value = k;
+        const shown = document.querySelector("#f").value;
+        document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML = `<b>${k}</b>`;
+        document.querySelector("#old").textContent = p;
+        return shown;
+      },
+      [KEY, PLAIN],
+    );
+    assert.ok(!now.includes("xai-"));
+    const all = `${await seen()}${await page.evaluate(() => document.querySelector("#host").shadowRoot.innerHTML)}`;
+    assert.ok(!all.includes(KEY.slice(4, 16)));
+    assert.ok(!all.includes(PLAIN));
+    assert.equal(await handedOver(), KEY);
+  });
+
+  it("can be used inside a modal dialog, and after the page was loaded again", async () => {
+    await fresh();
+    await put(`<dialog><p id=k></p></dialog>`);
+    await page.evaluate((k) => {
+      document.querySelector("dialog").showModal();
+      document.querySelector("#k").textContent = k;
+    }, KEY);
+    await page.waitForTimeout(250);
+    assert.equal(await handedOver(), KEY);
+
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate((k) => (document.querySelector("#box").innerHTML = `<input readonly value="${k}">`), KEY);
+    await page.evaluate(SHIELD);
+    assert.ok(!(await seen()).includes(KEY.slice(4, 16)));
+    assert.equal(await handedOver(), KEY);
   });
 });

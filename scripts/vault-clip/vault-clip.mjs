@@ -25,8 +25,12 @@ import { ClipInputError, readRequest, transfer } from "./transfer.mjs";
 const VAULT = "https://credbroker.echo-op.com";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** The helper process that holds the clipboard. */
-export async function openClipboard(command = "powershell.exe", args = ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", join(HERE, "clipboard.ps1")]) {
+/**
+ * The helper process that holds the clipboard. One answer per command, in order.
+ * A command that is not answered in time ends the helper, so a late answer can
+ * never be taken for the next one.
+ */
+export async function openClipboard(command = "powershell.exe", args = ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", join(HERE, "clipboard.ps1")], limits = { ready: 30_000, answer: 10_000 }) {
   const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   const waiting = [];
   let closed = false;
@@ -38,13 +42,23 @@ export async function openClipboard(command = "powershell.exe", args = ["-NoProf
   child.on("exit", fail);
   child.stdin.on("error", fail);
   createInterface({ input: child.stdout }).on("line", (line) => waiting.shift()?.resolve(line));
-  const reply = () =>
+  const reply = (ms) =>
     new Promise((resolve, reject) => {
-      if (closed) reject(new Error("clipboard_closed"));
-      else waiting.push({ resolve, reject });
+      if (closed) return reject(new Error("clipboard_closed"));
+      const timer = setTimeout(() => {
+        fail();
+        // Ends its input first: a helper that still listens then wipes a key that is ours.
+        child.stdin.end();
+        setTimeout(() => child.kill(), 1000).unref();
+      }, ms);
+      const settle = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      waiting.push({ resolve: settle(resolve), reject: settle(reject) });
     });
-  const ask = (line) => {
-    const answer = reply();
+  const ask = (line, ms = limits.answer) => {
+    const answer = reply(ms);
     if (!closed) child.stdin.write(`${line}\n`);
     return answer;
   };
@@ -55,13 +69,22 @@ export async function openClipboard(command = "powershell.exe", args = ["-NoProf
   };
   const clip = {
     keepOpen: false,
-    next: async (ms) => text(await ask(`next ${Math.round(ms)}`)),
+    wipeTimer: null,
+    next: async (ms) => text(await ask(`next ${Math.round(ms)}`, ms + limits.answer)),
     now: async () => text(await ask("now")),
     clear: async () => (await ask("clear")) === "ok",
+    hold: async () => (await ask("hold")) === "ok",
     put: async (value) => (await ask(`put ${Buffer.from(value, "utf8").toString("base64")}`)) === "ok",
-    close: () => child.kill(),
+    /** Ends the helper and leaves the clipboard as it is. */
+    close: () => {
+      if (closed) return;
+      fail();
+      clearTimeout(clip.wipeTimer);
+      child.stdin.end("exit\n");
+      setTimeout(() => child.kill(), 1000).unref();
+    },
   };
-  if ((await reply()) !== "ready") {
+  if ((await reply(limits.ready)) !== "ready") {
     clip.close();
     throw new Error("clipboard_error");
   }
@@ -73,16 +96,18 @@ export function nodeName(raw) {
 }
 
 const FINAL = new Set(["stored", "preview_ok", "already_stored", "name_taken", "check_vault", "denied", "expired", "nothing_copied", "cancelled", "failed"]);
+const again = (s) => (s.key_on_clipboard ? "The key is on the clipboard for 10 minutes: start again with take_current true." : "The key is not on the clipboard: copy it again after the next start.");
 const NEXT = {
-  armed: "Click the page's own Copy button, or the shield's \"Copy key to Vault\" button, now. Do not read or screenshot the page.",
-  waiting_for_owner: "Tell the owner the pairing code. He approves on Telegram only if it matches.",
-  nothing_copied: "No key was copied in time. Start again and copy it after the state is armed.",
-  name_taken: "The Vault already has an entry with that name. Start again with another account and take_current true.",
-  expired: "Nobody approved in time. Start again with take_current true if key_on_clipboard is true.",
-  check_vault: "The Vault's answer was lost. Look for the entry with entry_list before trying again.",
-  denied: "The owner said no. Do not ask again.",
+  armed: () => "Click the shield's \"Copy key to Vault\" button, or the page's own Copy button, now. Do not read or screenshot the page.",
+  waiting_for_owner: () => "Tell the owner the pairing code. He approves on Telegram only if it matches.",
+  nothing_copied: () => "No key was copied in time. Start again and copy it after the state is armed.",
+  name_taken: (s) => `The Vault already has another key with that name. Use another account. ${again(s)}`,
+  expired: (s) => `Nobody approved in time. ${again(s)}`,
+  failed: (s) => (s.key_on_clipboard === undefined ? "Nothing was taken." : again(s)),
+  check_vault: () => "The Vault's answer was lost, so the key may or may not be stored. Look for the entry with entry_list before trying again.",
+  denied: () => "The owner said no. Do not ask again.",
 };
-export const withNext = (state) => (NEXT[state.state] ? { ...state, next: NEXT[state.state] } : state);
+export const withNext = (state) => (NEXT[state.state] ? { ...state, next: NEXT[state.state](state) } : state);
 
 /** One transfer at a time: there is only one clipboard. */
 export function createDesk(env) {
@@ -92,7 +117,7 @@ export function createDesk(env) {
     async start(raw) {
       const req = readRequest(raw);
       if (current && !FINAL.has(current.state.state)) return { ok: false, error: "busy", transfer_id: current.id, state: current.state.state };
-      current?.clip?.close();
+      const before = current;
       const t = { id: `clip_${randomBytes(8).toString("hex")}`, req, state: { state: "arming" }, clip: null, aborted: false };
       current = t;
       const armed = new Promise((resolve) => {
@@ -102,6 +127,12 @@ export function createDesk(env) {
         };
         void (async () => {
           try {
+            // A key given back earlier: this start may take it, otherwise it is wiped now. The old helper
+            // keeps its own timer, so the key is wiped in the end even if this start does not take it.
+            if (before?.clip?.keepOpen && !req.takeCurrent) {
+              await before.clip.clear().catch(() => false);
+              before.clip.close();
+            }
             t.clip = await env.openClipboard();
             if (t.aborted) onState({ state: "cancelled" });
             else await transfer(req, { ...env, clip: t.clip, onState, aborted: () => t.aborted });

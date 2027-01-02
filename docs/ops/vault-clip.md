@@ -15,11 +15,13 @@ page, a helper takes it from the clipboard, and the owner approves on Telegram.
 1. Look for the entry with `entry_list` first. Pick an account name that is free.
 2. Open the provider's key page. Run `scripts/vault-clip/shield.js` in it. It must answer `shield on`.
 3. Call `echo.vault.clip_in {site, account}`. Wait for `state: armed`.
-4. Make the key. Click the page's Copy button, or the green "Copy key to Vault" button (`#echo-vault-copy`).
+4. Make the key. Click the green "Copy key to Vault" button (`#echo-vault-copy`). If it does not show, click the page's own Copy button.
 5. Call `echo.vault.clip_status`. At `waiting_for_owner`, tell the owner the pairing code.
 6. At `stored`, close the key dialog, then prove the key with a harmless `entry_use`.
 
-If the page reloads, the shield is gone. Run it again before looking at the page.
+Prefer the green button: a page's own button may copy from text that the shield has replaced with dots.
+The helper refuses dots, so nothing wrong is stored, and the key is not lost. If the page reloads, the
+shield is gone. Run it again before looking at the page.
 If the owner copied the key himself, skip the shield and use `take_current: true`.
 
 ## What the agent gets back
@@ -27,21 +29,25 @@ If the owner copied the key himself, skip the shield and use `take_current: true
 | State | Meaning |
 | --- | --- |
 | `armed` | Waiting for the next copy. Copies that are not a key for that site are left alone. |
+| `asking_owner` | A key was taken. The vault is being asked to prompt the owner. |
 | `waiting_for_owner` | The key is held in memory and the clipboard is wiped. Shows the pairing code. |
 | `stored` | The entry exists. |
 | `already_stored` | The vault already had this same key. |
+| `check_vault` | The answer was lost, so it may or may not be stored. Look with `entry_list` before trying again. |
+| `preview_ok` | A preview went through every step. Nothing was stored. |
 | `name_taken` | Another key has that name. Nothing was stored. |
-| `check_vault` | The answer was lost. Look with `entry_list` before trying again. |
 | `denied`, `expired`, `nothing_copied`, `cancelled`, `failed` | Nothing was stored. |
 
-`key_on_clipboard: true` means the key was put back so it need not be made again.
-It is wiped after 10 minutes unless something else was copied.
+`key_on_clipboard: true` means the key is on the clipboard, so it need not be made again. It is wiped
+after 10 minutes, by the next start that does not take it, or when the helper's program ends, unless
+something newer was copied. After `denied` the key is dropped: revoke it at the service.
 
 ## What protects the key
 
 - The caps take a site, an account and a few options. There is no field for a key, and unknown fields are refused.
 - The vault address is fixed in the code.
 - The owner approves every transfer. The key leaves the machine only after that.
+- A vault that does not name the entry in the prompt is not used (`vault_too_old`).
 - The approval is bound to the site and account shown. The vault refuses any other name.
 - No state, error or log line contains the key, its length or any part of it.
 - The HTTP side listens on one private address, answers only the gate's address and refuses browser pages.
@@ -50,9 +56,16 @@ It is wiped after 10 minutes unless something else was copied.
 
 This keeps a key out of an agent's view and out of its transcript. It is not a wall
 against an agent that sets out to steal a key. An agent with a shell or page scripts
-on the same machine could read the clipboard or ask the page. The shield does not
-cover other frames or closed shadow roots, and a key split over several elements can
-show. Clipboard history or another clipboard program would keep its own copy.
+on the same machine could read the clipboard or ask the page.
+
+The shield does not hide:
+
+- a key in another frame, in a shadow root closed before the shield ran, or split over several elements
+- a key that is a UUID, all letters, all digits, or has no known prefix and no mix of cases and digits
+- an unprefixed key in a field that can be edited, or any key in a hidden or password field (those show only in the page's source)
+- the same key in a web address or in a script block
+
+Clipboard history or another clipboard program would keep its own copy.
 
 ## Running it
 

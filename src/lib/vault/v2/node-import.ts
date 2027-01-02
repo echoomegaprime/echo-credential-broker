@@ -41,7 +41,7 @@ import { log } from "../log.ts";
 import { registerSecretForRedaction } from "../redaction.ts";
 import { ApprovalError, checkApproval, consumeApproval, createApproval, sanitizeDisplayText, type ApprovalOptions } from "./approvals.ts";
 import { ensureV2Configured } from "./bootstrap.ts";
-import { entryLabel, normalizeAccount, normalizeSite, type CardsDeps } from "./cards.ts";
+import type { CardsDeps } from "./cards.ts";
 import type { CapabilityRequest, ConsumeResult } from "./contracts.ts";
 import { applyImport, planImport, type ImportStatus, type PlannedEntry, type ScanFinding } from "./import.ts";
 import { getDefaultRateLimitStore, rateLimitKey, withRateLimitStore, type RateLimitStore } from "./rate-limit-store.ts";
@@ -110,21 +110,19 @@ export function importRequest(terms: SessionTerms, sessionHash: string): Capabil
   };
 }
 
-/** Plain names only, so the owner sees all of it and the stored entry has exactly the name shown. */
-const TARGET_ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
+const TARGET_SITE_PATTERN = /^(?!www\.)(?=.{3,80}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const TARGET_ACCOUNT_PATTERN = /^(?!(?:xai|sk|hf|gsk|gh[pousr]|github_pat|[srp]k|whsec)[-_])[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
 
+/**
+ * Plain names only, so the owner sees all of it and the entry gets exactly that name.
+ * Fixed patterns, never the redactor or normalizeAccount: those also compare with every
+ * secret this process has seen, and `begin` is open to anyone, so a 400 would confirm a guess.
+ */
 function readTarget(value: unknown): SessionTerms["target"] | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const { site, account } = value as Record<string, unknown>;
-  if (typeof site !== "string" || site.length > 100 || typeof account !== "string" || !TARGET_ACCOUNT_PATTERN.test(account)) return null;
-  try {
-    if (normalizeSite(site) !== site || normalizeAccount(account) !== account) return null;
-  } catch {
-    return null;
-  }
-  // A name the prompt would mask is a name the owner cannot check.
-  const label = entryLabel(site, account, "x");
-  return sanitizeDisplayText(label, 400) === label ? { site, account } : null;
+  if (typeof site !== "string" || typeof account !== "string") return null;
+  return TARGET_SITE_PATTERN.test(site) && TARGET_ACCOUNT_PATTERN.test(account) ? { site, account } : null;
 }
 
 function readTerms(body: Record<string, unknown>): SessionTerms | null {

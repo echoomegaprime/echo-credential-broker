@@ -12,7 +12,8 @@ import { handleImportBegin, handleImportFinish, handleImportSubmit } from "../..
 import { MemoryRateLimitStore } from "../../src/lib/vault/v2/rate-limit-store.ts";
 import { notAKey } from "./shapes.mjs";
 import { ClipInputError, readRequest, transfer } from "./transfer.mjs";
-import { createDesk, createHandler } from "./vault-clip.mjs";
+import { registerSecretForRedaction } from "../../src/lib/vault/redaction.ts";
+import { createDesk, createHandler, openClipboard, withNext } from "./vault-clip.mjs";
 
 const KEY = "xai-" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0hJ3lM6";
 const KEY2 = "xai-" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2Rr1Qq0Pp9Oo8";
@@ -28,6 +29,7 @@ function fakeClip(copies, current = null) {
     next: async () => (copies.length > 0 ? (c.current = copies.shift()) : null),
     now: async () => c.current,
     clear: async () => ((c.current = null), true),
+    hold: async () => true,
     put: async (v) => ((c.current = v), true),
     close: () => void (c.closed = true),
   };
@@ -81,11 +83,10 @@ describe("vault clip: transfer", () => {
     const clip = fakeClip([KEY]);
     const last = await transfer(ask(), { ...w.env, clip });
     assert.deepEqual(last, { state: "stored", site: "x.ai", account: "phone-agent" });
-    assert.deepEqual(w.states.map((s) => s.state), ["armed", "waiting_for_owner", "stored"]);
+    assert.deepEqual(w.states.map((s) => s.state), ["armed", "asking_owner", "waiting_for_owner", "stored"]);
     assert.equal(clip.current, null);
     assert.match(w.prompts[0].summary, /^Store one key copied on node quench as x\.ai, account phone-agent\. Pairing code [0-9A-F]{6}\./);
-    assert.ok(w.prompts[0].summary.includes(w.states[1].pairing_code));
-    assert.equal(w.states[1].prompt_names_entry, true);
+    assert.ok(w.prompts[0].summary.includes(w.states[2].pairing_code));
     assert.deepEqual(await rows(w), ["x.ai/phone-agent/api_key"]);
     noKey(w.states, w.prompts, w.ledger, await w.entries.list({}));
   });
@@ -135,31 +136,53 @@ describe("vault clip: transfer", () => {
   it("keeps the key on the clipboard when the vault cannot be asked", async () => {
     const w = world("approved", { before: () => { throw new Error(`connect failed ${KEY}`); } });
     const clip = fakeClip([KEY]);
-    assert.deepEqual(await transfer(ask(), { ...w.env, clip }), { state: "failed", error: "vault_unreachable", key_on_clipboard: true });
+    assert.deepEqual(await transfer(ask(), { ...w.env, clip, putBackMs: 20 }), { state: "failed", error: "vault_unreachable", key_on_clipboard: true });
     assert.equal(clip.current, KEY);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(clip.current, null, "wiped later");
   });
 
-  it("says so when the vault's answer was lost after it may have stored the key", async () => {
-    let lost = false;
-    const w = world("approved", { after: async (path, w, res) => { if (path === "submit" && w.bodies.at(-1)?.path === "submit" && res.status === 200 && !lost && (await w.entries.list({})).length > 0) { lost = true; throw new Error("reset"); } } });
-    assert.equal((await transfer(ask(), { ...w.env, clip: fakeClip([KEY]) })).state, "check_vault");
-    assert.deepEqual(await rows(w), ["x.ai/phone-agent/api_key"]);
+  it("never says 'not stored' when the vault may have stored it", async () => {
+    const answers = {
+      "connection lost": () => { throw new Error("reset"); },
+      "502 from the tunnel": () => new Response("<html>bad gateway</html>", { status: 502 }),
+      "a cut-off answer": () => new Response('{"ok":true,"ent', { status: 200 }),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      for (const always of [false, true]) {
+        const w = world();
+        const inner = w.env.fetch;
+        let lost = 0;
+        w.env.fetch = async (url, init) => {
+          const res = await inner(url, init);
+          const sent = url.endsWith("submit") && JSON.parse(init.body).items.length > 0;
+          return sent && (always || lost++ === 0) ? answer() : res;
+        };
+        const last = await transfer(ask(), { ...w.env, clip: fakeClip([KEY]), putBackMs: 1 });
+        assert.equal(last.state, "check_vault", `${name}, always: ${always}`);
+        assert.deepEqual(await rows(w), ["x.ai/phone-agent/api_key"]);
+      }
+    }
   });
 
-  it("works with a vault that does not know named entries yet, and says the prompt is general", async () => {
+  it("does not use a vault that would not name the entry to the owner", async () => {
     const w = world();
     const inner = w.env.fetch;
     w.env.fetch = (url, init) => {
       const { target: _t, ...old } = JSON.parse(init.body);
-      if (old.items?.length === 0) return Response.json({ ok: false, error: "invalid_request" }, { status: 400 });
       return inner(url, { ...init, body: JSON.stringify(old) });
     };
-    assert.equal((await transfer(ask(), { ...w.env, clip: fakeClip([KEY]) })).state, "stored");
-    assert.equal(w.states[1].prompt_names_entry, false);
-    assert.deepEqual(await rows(w), ["x.ai/phone-agent/api_key"]);
-    const again = await transfer(ask(), { ...w.env, clip: fakeClip([KEY2]) });
-    assert.equal(again.state, "stored");
-    assert.match(again.stored_as, /^phone-agent-[0-9a-f]{8}$/);
+    const clip = fakeClip([KEY]);
+    assert.deepEqual(await transfer(ask(), { ...w.env, clip, putBackMs: 1 }), { state: "failed", error: "vault_too_old", key_on_clipboard: true });
+    noKey(w.bodies);
+    assert.deepEqual(await rows(w), []);
+  });
+
+  it("sends the key once, after the yes", async () => {
+    const w = world();
+    await transfer(ask(), { ...w.env, clip: fakeClip([KEY]) });
+    const submits = w.bodies.filter((b) => b.path === "submit").map((b) => b.body.items.length);
+    assert.deepEqual(submits, [0, 0, 1]);
   });
 
   it("the same key twice is one entry", async () => {
@@ -172,7 +195,9 @@ describe("vault clip: transfer", () => {
 
   it("a preview stores nothing", async () => {
     const w = world();
-    assert.equal((await transfer(ask({ preview: true }), { ...w.env, clip: fakeClip([KEY]) })).state, "preview_ok");
+    const clip = fakeClip([KEY]);
+    assert.equal((await transfer(ask({ preview: true }), { ...w.env, clip, putBackMs: 20 })).state, "preview_ok");
+    assert.equal(clip.current, KEY, "the only copy is given back");
     assert.deepEqual(await rows(w), []);
   });
 });
@@ -197,13 +222,26 @@ describe("vault clip: the vault keeps to the approved name", () => {
       (b) => delete b.target,
     ]) {
       const r = await submitAs(change);
-      assert.equal(r.last.state, "failed");
+      assert.ok(["failed", "cancelled"].includes(r.last.state), r.last.state);
       assert.deepEqual(r.rows, []);
+    }
+  });
+  it("does not tell a stranger whether a guess matches a secret this process has seen", async () => {
+    const seen = "hunter2hunter2";
+    registerSecretForRedaction(seen);
+    for (const path of ["begin", "submit"]) {
+      const probe = async (account) => {
+        const w = world();
+        const body = { node: "quench", planned: 1, apply: true, include_generic: false, session_hash: "a".repeat(64), approval_id: "none", items: [], target: { site: "x.ai", account } };
+        const res = await w.env.fetch(`https://v.test/api/import/${path}`, { method: "POST", headers: { authorization: `Bearer ${"b".repeat(43)}` }, body: JSON.stringify(body) });
+        return { status: res.status, keys: Object.keys(await res.json()) };
+      };
+      assert.deepEqual(await probe(seen), await probe("hunter3hunter3"));
     }
   });
   it("refuses a target it could not show in full", async () => {
     const good = { node: "quench", planned: 1, apply: true, include_generic: false, session_hash: "a".repeat(64) };
-    for (const target of [null, [], "x.ai", { site: "x.ai" }, { site: "https://x.ai/", account: "a1" }, { site: "X.AI", account: "a1" }, { site: "x.ai", account: "A B" }, { site: "x.ai", account: `a${"b".repeat(60)}` }]) {
+    for (const target of [null, [], "x.ai", { site: "x.ai" }, { site: "https://x.ai/", account: "a1" }, { site: "X.AI", account: "a1" }, { site: "x.ai", account: "A B" }, { site: "x.ai", account: `a${"b".repeat(60)}` }, { site: "x.ai", account: "sk-abc" }, { site: `${"a".repeat(60)}.${"b".repeat(30)}.com`, account: "a1" }]) {
       const w = world();
       const res = await w.env.fetch("https://v.test/api/import/begin", { method: "POST", headers: {}, body: JSON.stringify({ ...good, target }) });
       assert.equal(res.status, 400);
@@ -229,6 +267,11 @@ describe("vault clip: input", () => {
     for (const t of ["short1", "two words 1234567890 abcd", "https://x.ai/keys/12345678", "me123456789@example.com", "C:\\Users\\me\\key12345.txt", "onlyletters".repeat(3), "1".repeat(30)]) {
       assert.equal(notAKey(t, "example.com"), "not_a_key", t);
     }
+    for (const [t, site] of [["sk-" + "0a1b2c3d".repeat(4), "deepseek.com"], ["sk_" + "live_" + "a1B2c3D4e5F6g7H8", "clerk.com"], ["whsec_" + "a1B2c3D4e5F6g7H8i9J0", "resend.com"], [KEY, "console.x.ai"], ["sk-" + "a1".repeat(20), "platform.openai.com"]]) {
+      assert.equal(notAKey(t, site), null, site);
+    }
+    assert.equal(notAKey(`RESEND_API_KEY=re_${"a1B2".repeat(6)}`, "resend.com"), "not_a_key");
+    assert.equal(ask({ site: "example.com", account: "echo-production-key-2" }).account, "echo-production-key-2");
     assert.equal(notAKey("123e4567-e89b-42d3-a456-426614174000", "example.com"), "looks_like_an_id");
   });
 });
@@ -267,6 +310,75 @@ describe("vault clip: the HTTP side", () => {
       s.stop();
     }
   });
+  it("a key given back is wiped by the next start, unless that start takes it", async () => {
+    for (const takeCurrent of [false, true]) {
+      const w = world("approved");
+      await transfer(ask(), { ...w.env, clip: fakeClip([KEY]) });
+      const first = fakeClip([KEY2]);
+      const second = fakeClip([]);
+      const clips = [first, second];
+      const desk = createDesk({ ...w.env, onState: undefined, openClipboard: async () => clips.shift() });
+      const until = async () => {
+        let v;
+        do {
+          await new Promise((r) => setTimeout(r, 5));
+          v = desk.status({});
+        } while (!v.final);
+        return v;
+      };
+      await desk.start({ site: "x.ai", account: "phone-agent" });
+      const taken = await until();
+      assert.equal(taken.state, "name_taken");
+      assert.match(taken.next, /take_current true/);
+      assert.equal(first.current, KEY2);
+      second.current = KEY2;
+      second.next = () => new Promise(() => undefined);
+      await desk.start({ site: "x.ai", account: "second", take_current: takeCurrent, wait_seconds: 5 });
+      if (takeCurrent) {
+        assert.equal((await until()).state, "stored");
+        assert.ok(!first.closed, "the first helper keeps its own timer");
+      } else {
+        assert.equal(first.current, null);
+        assert.ok(first.closed);
+      }
+      clearTimeout(first.wipeTimer);
+    }
+    assert.match(withNext({ state: "name_taken", key_on_clipboard: false }).next, /copy it again/);
+  });
+
+  it("cancel while the owner is being asked gives the key back and sends nothing", async () => {
+    const w = world(null);
+    const clip = fakeClip([KEY]);
+    const inner = w.env.fetch;
+    const slow = createDesk({ ...w.env, putBackMs: 50, openClipboard: async () => clip, fetch: async (url, init) => { slow.cancel({ transfer_id: slow.status({}).transfer_id }); return inner(url, init); } });
+    await slow.start({ site: "x.ai", account: "phone-agent" });
+    let v;
+    do {
+      await new Promise((r) => setTimeout(r, 5));
+      v = slow.status({});
+    } while (!v.final);
+    assert.equal(v.state, "cancelled");
+    assert.equal(v.key_on_clipboard, true);
+    assert.equal(clip.current, KEY);
+    noKey(w.bodies);
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(clip.current, null);
+  });
+
+  it("a helper that hangs is ended, and the next start works", async () => {
+    const limits = { ready: 150, answer: 150 };
+    await assert.rejects(openClipboard(process.execPath, ["-e", "setInterval(()=>{},1000)"], limits), /clipboard_closed/);
+    const mute = await openClipboard(process.execPath, ["-e", "console.log('ready');process.stdin.resume();setTimeout(()=>console.log('ok'),400)"], limits);
+    await assert.rejects(mute.clear(), /clipboard_closed/);
+    await new Promise((r) => setTimeout(r, 400));
+    await assert.rejects(mute.clear(), /clipboard_closed/, "a late answer is never used");
+    let n = 0;
+    const w = world();
+    const desk = createDesk({ ...w.env, onState: undefined, openClipboard: async () => { if (n++ === 0) throw new Error("clipboard_closed"); return fakeClip([KEY]); } });
+    assert.equal((await desk.start({ site: "x.ai", account: "a1" })).error, "clipboard_unavailable");
+    assert.equal((await desk.start({ site: "x.ai", account: "a1" })).ok, true);
+  });
+
   it("answers the gate only, and never a web page", async () => {
     const no = await serve(["100.113.87.107"], fakeClip([KEY]));
     assert.equal((await no.post("/clip/start", { site: "x.ai", account: "a1" })).status, 403);

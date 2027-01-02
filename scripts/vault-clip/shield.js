@@ -1,84 +1,124 @@
 /**
  * ECHO Vault page shield. Run in the provider's page BEFORE the key is made.
  *
- * Anything key-shaped that appears on the page is replaced with dots before it
- * is painted, so a screenshot, a page read or an accessibility snapshot shows no
- * key. The value is kept in this closure only. A button, #echo-vault-copy, puts
- * it on the clipboard, where the Vault helper takes it and wipes it.
+ * Key-shaped text that appears on the page is replaced with dots as it arrives,
+ * so a screenshot, a page read or an accessibility snapshot shows no key. The
+ * value is kept in this closure only. A green button, #echo-vault-copy, puts it
+ * on the clipboard, where the Vault helper takes it and wipes it.
  *
- * It returns "shield on". It hides a key from someone who is not looking for it.
- * It is not a wall: a script that the same agent runs in the page could still
- * ask the site for it. It is gone after a page load, so run it again then.
+ * It returns "shield on". It is gone after a page load, so run it again then.
+ * It keeps a key out of view; it is not a wall against a script that looks for
+ * one. What it does not cover is listed in docs/ops/vault-clip.md.
  */
 (() => {
   const ID = "echo-vault-copy";
   if (document.getElementById(ID)) return "shield on";
-  const KNOWN = /(?:xai-|sk-|gh[pousr]_|github_pat_|hf_|gsk_|[srp]k_|whsec_|AIza|GOCSPX-|xox[a-z]-|glpat-|npm_|pplx-|r8_|dop_v1_|SG\.)[A-Za-z0-9._\-+/=]{12,}/;
-  const LONG = /[A-Za-z0-9_\-+/=.]{24,}/g;
   const DOTS = "\u2022".repeat(12);
-  let held = null;
-  // What was already on the page is hidden, but it is not the new key.
-  let started = false;
-  const others = new Set();
-  let known = null;
+  const PREFIX = "(?:xai-|sk-|gh[pousr]_|github_pat_|hf_|gsk_|[srp]k_(?:live|test)_|whsec_|AIza|GOCSPX-|xox[a-z]-|glpat-|npm_|pplx-|r8_|dop_v1_|SG\\.|re_|\\d{6,12}:[A-Za-z0-9_-]{5})";
+  const KNOWN = new RegExp(`^${PREFIX}[A-Za-z0-9._\\-+/=]{12,}$`);
+  const INSIDE = new RegExp(`(?<![A-Za-z0-9_-])${PREFIX}[A-Za-z0-9._\\-+/=]{12,}`, "g");
+  const TOKEN = /[A-Za-z0-9_\-+/.:=~\u2026]{16,}/g;
+  const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-  const isKey = (s) => {
-    if (KNOWN.test(s)) return true;
-    return /[0-9]/.test(s) && /[A-Za-z]/.test(s) && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s) && !/^(https?:|\/|www\.)/.test(s);
-  };
-  // One string with a key prefix wins. Without one, the button shows only when there is exactly one
-  // candidate: guessing between two could store the wrong value. The page's own button still works.
+  /** Everything hidden so far, so copies of it in attributes can be found. */
+  const hidden = new Set();
+  /** What the button may hand over: whole secret keys, and unprefixed strings that appeared after the start. */
+  const keys = new Set();
+  const others = new Set();
+  let started = false;
+  let held = null;
+
+  const mixed = (s) => /[0-9]/.test(s) && /[A-Za-z]/.test(s);
+  const isKnown = (s) => KNOWN.test(s) && mixed(s);
+  const isRandom = (s) =>
+    !UUID.test(s) &&
+    ((/[0-9]/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) || (s.match(/[a-z0-9]{20,}|[A-Z0-9]{16,}/g) ?? []).some(mixed));
+
   const hold = (s) => {
-    if (!started) return;
-    if (KNOWN.test(s)) known = s;
-    else others.add(s);
-    held = known ?? (others.size === 1 ? [...others][0] : null);
+    if (/\.\.|\u2026/.test(s) || /^pk_/.test(s)) return; // a shortened or a public key is hidden, never handed over
+    if (isKnown(s)) keys.add(s);
+    else if (started) others.add(s);
+    // Two candidates: no guessing. The page's own button may still work.
+    held = keys.size === 1 ? [...keys][0] : keys.size === 0 && others.size === 1 ? [...others][0] : null;
     button.hidden = held === null;
   };
-  const scrub = (text) => {
-    if (!text || text.length < 16 || text.includes("://")) return text;
-    return text.replace(KNOWN, (m) => (hold(m), DOTS)).replace(LONG, (m) => (isKey(m) ? (hold(m), DOTS) : m));
+  const hide = (s) => {
+    if (!hidden.has(s)) {
+      hidden.add(s);
+      queueMicrotask(sweepAttributes);
+    }
+    hold(s);
+    return DOTS;
+  };
+  /** One run of key characters: NAME=value and a closing full stop are not part of the key. */
+  const scrubToken = (token) => {
+    if (token.includes("://")) return token.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
+    const [, name = "", rest] = /^([A-Za-z_][\w.-]{0,60}=)?(.*)$/.exec(token);
+    const value = /\.\.$/.test(rest) ? rest : rest.replace(/[.:]$/, "");
+    if (isKnown(value) || (value.length >= 16 && isRandom(value))) return name + hide(value) + rest.slice(value.length);
+    return token.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
+  };
+  const scrub = (text) => (text && text.length >= 16 ? text.replace(TOKEN, scrubToken) : text);
+  const scrubKnown = (text) => {
+    if (!text || text.length < 16) return text;
+    let out = text.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
+    for (const s of hidden) if (out.includes(s)) out = out.split(s).join(DOTS);
+    return out;
   };
 
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT"]);
-  const ATTRS = ["title", "aria-label", "alt", "placeholder", "data-clipboard-text", "data-value"];
+  const FIELDS = new Set(["INPUT", "TEXTAREA"]);
+  const setter = {
+    INPUT: Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"),
+    TEXTAREA: Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value"),
+  };
+  /** A field that shows a key. Fields the person fills in, hidden form fields and captcha answers are left alone. */
   const field = (el) => {
-    const v = el.value;
-    if (!v || v.length < 16 || scrub(v) === v) return;
-    if (el.tagName === "INPUT") el.type = "password";
-    el.style.setProperty("-webkit-text-security", "disc", "important");
-    el.setAttribute("aria-hidden", "true");
-    if (el.hasAttribute("value")) el.setAttribute("value", DOTS);
-    el.value = DOTS;
+    if (el.type === "hidden" || el.type === "password" || /captcha|turnstile/i.test(`${el.name} ${el.id}`)) return;
+    const value = setter[el.nodeName].get.call(el);
+    if (!value || value.length < 16) return;
+    const clean = el.readOnly || el.disabled ? scrub(value) : scrubKnown(value);
+    if (clean === value) return;
+    setter[el.nodeName].set.call(el, clean);
+    if (el.getAttribute("value")) el.setAttribute("value", scrubKnown(el.getAttribute("value")));
+  };
+  const attribute = (el, name) => {
+    if (FIELDS.has(el.nodeName) && name === "value") return field(el);
+    if (!(name === "value" || name === "title" || name === "alt" || name === "placeholder" || name.startsWith("data-") || name.startsWith("aria-"))) return;
+    const before = el.getAttribute(name);
+    const clean = scrubKnown(before);
+    if (clean !== before) el.setAttribute(name, clean);
   };
   const visit = (node) => {
     if (node.nodeType === 3) {
-      if (node.parentNode && SKIP.has(node.parentNode.nodeName)) return;
+      if (SKIP.has(node.parentNode?.nodeName) || node.parentNode === button) return;
       const clean = scrub(node.nodeValue);
       if (clean !== node.nodeValue) node.nodeValue = clean;
       return;
     }
-    if (node.nodeType !== 1 && node.nodeType !== 11) return;
-    if (node.id === ID || SKIP.has(node.nodeName)) return;
-    if (node.nodeName === "INPUT" || node.nodeName === "TEXTAREA") field(node);
-    for (const name of ATTRS) {
-      const v = node.getAttribute?.(name);
-      if (v && scrub(v) !== v) node.setAttribute(name, DOTS);
+    if (node === button || SKIP.has(node.nodeName)) return;
+    if (node.nodeType === 1) {
+      if (FIELDS.has(node.nodeName)) field(node);
+      for (const name of node.getAttributeNames()) attribute(node, name);
+      if (node.shadowRoot) watch(node.shadowRoot);
     }
-    if (node.shadowRoot) watch(node.shadowRoot);
     for (const child of node.childNodes) visit(child);
   };
-  const watched = new WeakSet();
+  const roots = [];
   const watch = (root) => {
-    if (watched.has(root)) return;
-    watched.add(root);
+    if (roots.includes(root)) return;
+    roots.push(root);
     new MutationObserver((list) => {
       for (const m of list) {
-        if (m.type === "childList") m.addedNodes.forEach(visit);
+        if (m.type === "attributes") attribute(m.target, m.attributeName);
+        else if (m.type === "childList") m.addedNodes.forEach(visit);
         else visit(m.target);
       }
-    }).observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, "value"] });
+    }).observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
     for (const child of root.childNodes) visit(child);
+  };
+  const sweepAttributes = () => {
+    for (const root of roots) for (const el of root.querySelectorAll("*")) for (const name of el.getAttributeNames()) attribute(el, name);
   };
 
   const button = document.createElement("button");
@@ -86,8 +126,12 @@
   button.type = "button";
   button.hidden = true;
   button.textContent = "Copy key to Vault";
-  button.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;padding:12px 16px;background:#0a7d33;color:#fff;border:0;border-radius:8px;font:600 15px system-ui";
+  button.style.cssText =
+    "position:fixed;right:16px;bottom:16px;z-index:2147483647;padding:12px 16px;background:#0a7d33;color:#fff;border:0;border-radius:8px;font:600 15px system-ui;pointer-events:auto";
+  // A dialog that closes on a click outside must not see this one.
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "focusin"]) button.addEventListener(type, (e) => e.stopPropagation());
   button.addEventListener("click", (event) => {
+    event.stopPropagation();
     if (!event.isTrusted || held === null) return;
     const give = (e) => {
       e.stopImmediatePropagation();
@@ -99,12 +143,36 @@
     window.removeEventListener("copy", give, { capture: true });
     button.textContent = done ? "Copied" : "Copy failed";
   });
-  document.documentElement.append(button);
-  // A framework can set a field's value without touching the DOM, so fields are also checked on a timer.
-  const sweep = () => document.querySelectorAll("input,textarea").forEach(field);
-  setInterval(sweep, 50);
+  /** Only what is inside an open modal dialog can be clicked. */
+  const place = () => {
+    const parent = [...document.querySelectorAll("dialog:modal")].at(-1) ?? document.documentElement;
+    if (button.parentNode !== parent) parent.append(button);
+  };
+
+  // A script that sets a field's value changes nothing an observer can see, and a shadow root can be added late.
+  for (const [nodeName, type] of [["INPUT", HTMLInputElement], ["TEXTAREA", HTMLTextAreaElement]]) {
+    const own = setter[nodeName];
+    Object.defineProperty(type.prototype, "value", {
+      ...own,
+      set(value) {
+        own.set.call(this, value);
+        field(this);
+      },
+    });
+  }
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function attachShadow(init) {
+    const root = attach.call(this, init);
+    watch(root);
+    return root;
+  };
+
+  place();
   watch(document);
-  sweep();
   started = true;
+  setInterval(() => {
+    place();
+    for (const root of roots) root.querySelectorAll("input,textarea").forEach(field);
+  }, 100);
   return "shield on";
 })();
