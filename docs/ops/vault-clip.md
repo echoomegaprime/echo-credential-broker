@@ -82,7 +82,12 @@ node vault-clip.mjs run --site x.ai --account test --preview         # the same,
 node vault-clip.mjs serve --listen <private ip>:8978 --allow <gate ip>   # for the SDK caps
 ```
 
-The caps are in `scripts/vault-clip/caps/`. Register each with the gate's `cap_register.py`.
+On QUENCH `serve` runs as the scheduled task `EchoVaultClip`, started at logon. Send its output to a file:
+a hidden console that nobody reads blocks the first line it prints, and then the helper answers nothing.
+
+The caps are in `scripts/vault-clip/caps/`. Register each with the gate's `cap_register.py`. Their
+`target_node` is `local`, because the gate has no name for QUENCH. `clip_in` is tier 3, and the gate asks
+for an authenticator code on every tier 3 call.
 Tests: `scripts/vault-clip/*.test.mjs`.
 
 **Undo:** stop the `serve` process and retire the three caps. The vault's own change is
