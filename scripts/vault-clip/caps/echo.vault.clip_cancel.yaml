@@ -1,6 +1,6 @@
 {
  "id": "echo.vault.clip_cancel",
- "description": "Stop the current Vault clip transfer. Nothing is stored; a key already taken goes back on the clipboard for 10 minutes.",
+ "description": "Stop the current Vault clip transfer. Nothing is stored unless the key was already being sent; a key that was taken goes back on the clipboard for 10 minutes.",
  "target_url": "http://100.74.111.86:8978/clip/cancel",
  "required_scope": "vault.write",
  "danger_tier": 1,

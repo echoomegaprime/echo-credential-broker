@@ -73,7 +73,8 @@
     if (value.length < 16 || !isRandom(value)) return token;
     const before = text[at - 1];
     const after = text[at + token.length];
-    const alone = (before === undefined || EDGE.test(before)) && (after === undefined || EDGE.test(after));
+    // "token:abc" may be a label and a key, or one key. Not sure means not offered.
+    const alone = !/^[A-Za-z_-]+:/.test(value) && (before === undefined || EDGE.test(before)) && (after === undefined || EDGE.test(after));
     return name + hide(value, alone) + rest.slice(value.length);
   };
   const scrub = (text) => (text && text.length >= 16 ? text.replace(TOKEN, scrubToken) : text);

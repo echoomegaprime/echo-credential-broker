@@ -195,7 +195,7 @@ describe("vault clip: page shield", { skip: CHROME ? false : "no browser" }, () 
       await page.evaluate((t) => (document.querySelector("#box").textContent = t), text);
       assert.equal(await handedOver(), r8, text);
     }
-    for (const text of [`12|${PLAIN}`, `aB3$${PLAIN}`, `${PLAIN}%2F9`]) {
+    for (const text of [`12|${PLAIN}`, `aB3$${PLAIN}`, `${PLAIN}%2F9`, `token:${PLAIN}`]) {
       await fresh();
       await page.evaluate((t) => (document.querySelector("#box").textContent = t), text);
       assert.ok(!(await seen()).includes(PLAIN), text);
