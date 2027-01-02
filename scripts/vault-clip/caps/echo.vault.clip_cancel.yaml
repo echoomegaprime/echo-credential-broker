@@ -1,0 +1,27 @@
+{
+ "id": "echo.vault.clip_cancel",
+ "description": "Stop the current Vault clip transfer. Nothing is stored unless the key was already being sent; a key that was taken goes back on the clipboard for 10 minutes.",
+ "target_url": "http://100.74.111.86:8978/clip/cancel",
+ "required_scope": "vault.write",
+ "danger_tier": 1,
+ "input_schema_json": {
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+   "transfer_id"
+  ],
+  "properties": {
+   "transfer_id": {
+    "type": "string"
+   }
+  }
+ },
+ "handler_kind": "http",
+ "target_method": "POST",
+ "args_mode": "json_body",
+ "target_node": "quench",
+ "rate_cost": 1.0,
+ "is_builtin": false,
+ "lifecycle_status": "active",
+ "schema_version": 1
+}

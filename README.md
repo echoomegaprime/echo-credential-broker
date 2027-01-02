@@ -60,6 +60,7 @@ The owner has admin tools: `admin_list_clients`, `admin_set_client_scopes`, `adm
 | Daily audit digest | [docs/ops/daily-digest.md](./docs/ops/daily-digest.md) | `npm run vault:digest` |
 | Shared, durable rate limits | [docs/ops/rate-limits.md](./docs/ops/rate-limits.md) | — |
 | DNS pinning for `entry_use` | [docs/ops/dns-pinning.md](./docs/ops/dns-pinning.md) | — |
+| Vault clip: a copied key goes to the vault, unseen by the agent | [docs/ops/vault-clip.md](./docs/ops/vault-clip.md) | — |
 | `entry_transfer`: hand a credential to another service | [docs/ops/entry-transfer.md](./docs/ops/entry-transfer.md) | — |
 | Tool test coverage and opt-in live tests | [docs/ops/test-coverage.md](./docs/ops/test-coverage.md) | — |
 

@@ -203,3 +203,9 @@ node --experimental-strip-types scripts/vault-import-cloudflare.ts --report ~/va
 - Failure codes on stdout: `source_key_not_found`, `source_key_rejected`,
   `source_unavailable` (the old worker answered with an error, for example when
   the D1 daily read limit is spent), `source_unreachable`, `gate_unavailable`.
+
+## One copied key
+
+For a single key from a web page, use [vault-clip.md](./vault-clip.md). It uses this same channel with a
+`target` (site and account): the prompt names the entry, and the vault stores the key under that exact
+name or not at all. An empty `items` list asks whether the owner has approved yet and stores nothing.

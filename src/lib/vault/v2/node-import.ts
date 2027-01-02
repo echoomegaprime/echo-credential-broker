@@ -14,6 +14,9 @@
  *   POST /api/import/submit   Authorization: Bearer <session secret>
  *                             { approval_id, node, planned, apply, include_generic, items: [...] }
  *        → each item is planned and stored by the same code a local import uses.
+ *        With `target: { site, account }` (one credential only) the prompt names the
+ *        entry it will become, and nothing else can be stored in that session.
+ *        With `items: []` nothing is stored; 200 means the owner has approved.
  *   POST /api/import/finish   Authorization: Bearer <session secret>, same fields
  *        → closes the session (the approval is consumed).
  *
@@ -87,6 +90,8 @@ interface SessionTerms {
   planned: number;
   apply: boolean;
   include_generic: boolean;
+  /** One named entry instead of "whatever the scan found". Shown to the owner and bound to the approval. */
+  target?: { site: string; account: string };
 }
 
 /** The exact request the owner approves. Any difference later is a digest mismatch. */
@@ -95,8 +100,29 @@ export function importRequest(terms: SessionTerms, sessionHash: string): Capabil
     client: { client_id: `import:${terms.node}`, name: `Node ${terms.node}`, kind: "workload", scopes: [] },
     capability: IMPORT_CAPABILITY,
     resource: `node:${terms.node}`,
-    params: { session_hash: sessionHash, planned: terms.planned, apply: terms.apply, include_generic: terms.include_generic },
+    params: {
+      session_hash: sessionHash,
+      planned: terms.planned,
+      apply: terms.apply,
+      include_generic: terms.include_generic,
+      ...(terms.target ? { target: terms.target } : {}),
+    },
   };
+}
+
+const TARGET_SITE_PATTERN = /^(?!www\.)(?=.{3,80}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const TARGET_ACCOUNT_PATTERN = /^(?!(?:.*[._-])?(?:xai|sk|hf|gsk|gh[pousr]|github_pat|[srp]k|whsec)[-_])[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
+
+/**
+ * Plain names only, so the owner sees all of it and the entry gets exactly that name.
+ * Fixed patterns, never the redactor or normalizeAccount: those also compare with every
+ * secret this process has seen, and `begin` is open to anyone, so a 400 would confirm a guess.
+ */
+function readTarget(value: unknown): SessionTerms["target"] | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { site, account } = value as Record<string, unknown>;
+  if (typeof site !== "string" || typeof account !== "string") return null;
+  return TARGET_SITE_PATTERN.test(site) && TARGET_ACCOUNT_PATTERN.test(account) ? { site, account } : null;
 }
 
 function readTerms(body: Record<string, unknown>): SessionTerms | null {
@@ -105,7 +131,11 @@ function readTerms(body: Record<string, unknown>): SessionTerms | null {
   if (!NODE_PATTERN.test(node)) return null;
   if (typeof planned !== "number" || !Number.isInteger(planned) || planned < 1 || planned > MAX_PLANNED) return null;
   if (typeof body.apply !== "boolean" || typeof body.include_generic !== "boolean") return null;
-  return { node, planned, apply: body.apply, include_generic: body.include_generic };
+  const terms: SessionTerms = { node, planned, apply: body.apply, include_generic: body.include_generic };
+  if (body.target === undefined) return terms;
+  const target = readTarget(body.target);
+  if (!target || planned !== 1 || body.include_generic) return null;
+  return { ...terms, target };
 }
 
 async function readBody(request: Request, maxBytes: number): Promise<Record<string, unknown> | Response> {
@@ -152,9 +182,11 @@ export async function handleImportBegin(request: Request, deps: NodeImportDeps =
   }
 
   const mode = terms.apply ? "store them" : "preview only, nothing stored";
+  const what = terms.target
+    ? `${terms.apply ? "Store" : "Check but do not store"} one key copied on node ${terms.node} as ${terms.target.site}, account ${terms.target.account}. `
+    : `Import up to ${terms.planned} credentials found on node ${terms.node} into the vault (${mode}). `;
   const summary =
-    `Import up to ${terms.planned} credentials found on node ${terms.node} into the vault (${mode}). ` +
-    `Pairing code ${pairingCode(sessionHash)}. Write-only: nothing is read back to the node.`;
+    `${what}Pairing code ${pairingCode(sessionHash)}. Write-only: nothing is read back to the node.`;
   try {
     const record = await createApproval(importRequest(terms, sessionHash), summary, {
       ...deps.approvals,
@@ -168,6 +200,7 @@ export async function handleImportBegin(request: Request, deps: NodeImportDeps =
       approval_id: record.id,
       expires_at: record.expires_at,
       pairing_code: pairingCode(sessionHash),
+      ...(terms.target ? { target_shown: true } : {}),
     });
   } catch (err) {
     const code = err instanceof ApprovalError ? err.code : "approval_failed";
@@ -261,7 +294,7 @@ export async function handleImportSubmit(request: Request, deps: NodeImportDeps 
   const { terms, approvalId } = session;
 
   const rawItems = session.body.items;
-  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_ITEMS_PER_SUBMIT) return refuse(400, "invalid_request");
+  if (!Array.isArray(rawItems) || rawItems.length > MAX_ITEMS_PER_SUBMIT) return refuse(400, "invalid_request");
 
   let state: ConsumeResult;
   try {
@@ -270,6 +303,8 @@ export async function handleImportSubmit(request: Request, deps: NodeImportDeps 
     return refuse(503, "unavailable");
   }
   if (state !== "ok") return refuse(...APPROVAL_HTTP[state]);
+  // An empty submission asks "has the owner approved yet?", so a node can wait without sending anything.
+  if (rawItems.length === 0) return json(200, { ok: true, approved: true });
 
   // The owner approved `planned` credentials for this session, not an open door.
   // The budget is taken per submitted item BEFORE the item is read, so a session
@@ -309,10 +344,18 @@ export async function handleImportSubmit(request: Request, deps: NodeImportDeps 
     const item = bySecret.get(entry.scan_fingerprint);
     if (item) entry.sources = item.sources;
   }
+  // The owner approved one named entry. Anything that would be stored under another name is dropped.
+  if (terms.target) {
+    const { site, account } = terms.target;
+    const named = plan.entries.filter((e) => e.site === site && e.account === account);
+    malformed += plan.entries.length - named.length;
+    plan.entries = named;
+  }
   const result = await applyImport(plan, {
     ...deps,
     dryRun: !terms.apply,
     actor: `import:${terms.node}`,
+    exactNames: terms.target !== undefined,
     resolveSecret: async (entry: PlannedEntry) => bySecret.get(entry.scan_fingerprint)?.secret ?? null,
   });
 
