@@ -86,8 +86,9 @@ On QUENCH `serve` runs as the scheduled task `EchoVaultClip`, started at logon. 
 a hidden console that nobody reads blocks the first line it prints, and then the helper answers nothing.
 
 The caps are in `scripts/vault-clip/caps/`. Register each with the gate's `cap_register.py`. Their
-`target_node` is `local`, because the gate has no name for QUENCH. `clip_in` is tier 3, and the gate asks
-for an authenticator code on every tier 3 call.
+`target_node` is `local`, because the gate has no name for QUENCH. `clip_in` is tier 2 by the
+owner's decision of Jan 1, 2027: tier 3 would ask for an authenticator code on every call, and he already
+approves each transfer on Telegram.
 Tests: `scripts/vault-clip/*.test.mjs`.
 
 **Undo:** stop the `serve` process and retire the three caps. The vault's own change is
