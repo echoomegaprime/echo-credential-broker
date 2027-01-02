@@ -111,7 +111,7 @@ export function importRequest(terms: SessionTerms, sessionHash: string): Capabil
 }
 
 const TARGET_SITE_PATTERN = /^(?!www\.)(?=.{3,80}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-const TARGET_ACCOUNT_PATTERN = /^(?!(?:xai|sk|hf|gsk|gh[pousr]|github_pat|[srp]k|whsec)[-_])[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
+const TARGET_ACCOUNT_PATTERN = /^(?!(?:.*[._-])?(?:xai|sk|hf|gsk|gh[pousr]|github_pat|[srp]k|whsec)[-_])[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
 
 /**
  * Plain names only, so the owner sees all of it and the entry gets exactly that name.

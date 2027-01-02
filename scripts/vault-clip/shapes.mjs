@@ -17,9 +17,6 @@ const FORMS = [
 const STRICT = ["x.ai", "anthropic.com", "openrouter.ai", "github.com", "huggingface.co", "groq.com", "stripe.com"];
 const of = (site, service) => site === service || site.endsWith(`.${service}`);
 
-/** True for text in one of the known forms, whatever the service. Names must never be. */
-export const hasKeyForm = (text) => FORMS.some(([, form]) => form.test(text));
-
 /** null when the text can be a key for that site, otherwise a short reason. */
 export function notAKey(text, site) {
   if (typeof text !== "string" || text.length < 16 || text.length > 4096) return "not_a_key";
@@ -28,7 +25,7 @@ export function notAKey(text, site) {
   if (matches.some(([service]) => of(site, service))) return null;
   if (matches.some(([, , unique]) => unique)) return "key_of_another_service";
   if (STRICT.some((service) => of(site, service))) return "not_a_key";
-  if (/:\/\/|^[A-Za-z]:\\|^[\\/]|^[^@]+@[^@]+\.[a-z]+$/i.test(text) || /^[A-Za-z_][A-Za-z0-9_]*=./.test(text) || /[.,;:]$/.test(text)) return "not_a_key";
+  if (/:\/\/|^[A-Za-z]:\\|^[\\/]|^[^@]+@[^@]+\.[a-z]+$/i.test(text) || /^-{0,2}[A-Za-z_][\w.-]{0,60}=[^=]/.test(text) || /[.,;:]$/.test(text)) return "not_a_key";
   if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text)) return "looks_like_an_id";
   return /[0-9]/.test(text) && /[A-Za-z]/.test(text) ? null : "not_a_key";
 }

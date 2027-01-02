@@ -9,10 +9,11 @@
  * The owner approves every transfer on Telegram. Nothing here can approve one.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { hasKeyForm, notAKey } from "./shapes.mjs";
+import { notAKey } from "./shapes.mjs";
 
 const SITE = /^(?=.{3,80}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
-const ACCOUNT = /^[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
+/** No key prefix at the start or after a separator: the vault refuses such a name. */
+const ACCOUNT = /^(?!(?:.*[._-])?(?:xai|sk|hf|gsk|gh[pousr]|github_pat|[srp]k|whsec)[-_])[a-z0-9][a-z0-9._-]{0,38}[a-z0-9]$/;
 const CODE = /^[a-z0-9_]{1,64}$/;
 export const MAX_WAIT_S = 180;
 /** How long a key that was not stored stays on the clipboard for another try. */
@@ -27,7 +28,7 @@ export function readRequest(raw) {
   if (extra.length > 0) throw new ClipInputError("only site, account, wait_seconds, take_current and preview are accepted; never send a key");
   const { site, account, wait_seconds: wait = 90, take_current: takeCurrent = false, preview = false } = raw;
   if (typeof site !== "string" || !SITE.test(site) || site.startsWith("www.")) throw new ClipInputError("site must be a lowercase domain such as x.ai");
-  if (typeof account !== "string" || !ACCOUNT.test(account) || hasKeyForm(account)) {
+  if (typeof account !== "string" || !ACCOUNT.test(account)) {
     throw new ClipInputError("account must be 2 to 40 lowercase letters, digits, dots, dashes or underscores, and not look like a key");
   }
   if (!Number.isInteger(wait) || wait < 5 || wait > MAX_WAIT_S) throw new ClipInputError(`wait_seconds must be a whole number from 5 to ${MAX_WAIT_S}`);
@@ -137,7 +138,10 @@ export async function transfer(req, env) {
   for (;;) {
     if (aborted()) return giveBack({ state: "cancelled" });
     const res = await call("submit", { ...terms, approval_id: approvalId, items: [] }, session);
-    if (res.status === 200 && res.json?.approved === true) break;
+    if (res.status === 200 && res.json?.approved === true) {
+      if (aborted()) return giveBack({ state: "cancelled" });
+      break;
+    }
     const error = code(res.json?.error, "vault_unreachable");
     if (error === "approval_denied") return done({ state: "denied" });
     if (now() >= expires || error === "session_expired") return giveBack({ state: "expired" });

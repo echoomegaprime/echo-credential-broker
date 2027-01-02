@@ -25,6 +25,17 @@ import { ClipInputError, readRequest, transfer } from "./transfer.mjs";
 const VAULT = "https://credbroker.echo-op.com";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
+/** Helpers that are still running. When this program is asked to stop, each one wipes a key that is ours. */
+const open = new Set();
+export function stopOnSignal(exit = (c) => process.exit(c)) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
+    process.once(signal, () => {
+      for (const end of open) end();
+      setTimeout(() => exit(1), 1000);
+    });
+  }
+}
+
 /**
  * The helper process that holds the clipboard. One answer per command, in order.
  * A command that is not answered in time ends the helper, so a late answer can
@@ -34,8 +45,11 @@ export async function openClipboard(command = "powershell.exe", args = ["-NoProf
   const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   const waiting = [];
   let closed = false;
+  const end = () => child.stdin.end();
+  open.add(end);
   const fail = () => {
     closed = true;
+    open.delete(end);
     for (const w of waiting.splice(0)) w.reject(new Error("clipboard_closed"));
   };
   child.on("error", fail);
@@ -112,12 +126,13 @@ export const withNext = (state) => (NEXT[state.state] ? { ...state, next: NEXT[s
 /** One transfer at a time: there is only one clipboard. */
 export function createDesk(env) {
   let current = null;
+  /** The last helper that gave a key back and still has to wipe it. */
+  let kept = null;
   const view = (t) => ({ ok: true, transfer_id: t.id, site: t.req.site, account: t.req.account, final: FINAL.has(t.state.state), ...withNext(t.state) });
   return {
     async start(raw) {
       const req = readRequest(raw);
       if (current && !FINAL.has(current.state.state)) return { ok: false, error: "busy", transfer_id: current.id, state: current.state.state };
-      const before = current;
       const t = { id: `clip_${randomBytes(8).toString("hex")}`, req, state: { state: "arming" }, clip: null, aborted: false };
       current = t;
       const armed = new Promise((resolve) => {
@@ -129,9 +144,10 @@ export function createDesk(env) {
           try {
             // A key given back earlier: this start may take it, otherwise it is wiped now. The old helper
             // keeps its own timer, so the key is wiped in the end even if this start does not take it.
-            if (before?.clip?.keepOpen && !req.takeCurrent) {
-              await before.clip.clear().catch(() => false);
-              before.clip.close();
+            if (kept && !req.takeCurrent) {
+              await kept.clear().catch(() => false);
+              kept.close();
+              kept = null;
             }
             t.clip = await env.openClipboard();
             if (t.aborted) onState({ state: "cancelled" });
@@ -139,7 +155,8 @@ export function createDesk(env) {
           } catch {
             onState({ state: "failed", error: "clipboard_unavailable" });
           }
-          if (t.clip && !t.clip.keepOpen) t.clip.close();
+          if (t.clip?.keepOpen) kept = t.clip;
+          else t.clip?.close();
         })();
       });
       await armed;
@@ -208,6 +225,7 @@ function flags(argv) {
 
 async function main([command, ...rest]) {
   const opts = flags(rest);
+  stopOnSignal();
   const env = { vault: VAULT, node: nodeName(hostname()), fetch: globalThis.fetch, openClipboard };
   if (command === "serve") {
     const [, host, port] = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(opts.listen ?? "") ?? [];

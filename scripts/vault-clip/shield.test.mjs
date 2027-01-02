@@ -148,10 +148,9 @@ describe("vault clip: page shield", { skip: CHROME ? false : "no browser" }, () 
     const now = await page.evaluate(
       ([k, p]) => {
         document.querySelector("#f").value = k;
-        const shown = document.querySelector("#f").value;
         document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML = `<b>${k}</b>`;
         document.querySelector("#old").textContent = p;
-        return shown;
+        return Promise.resolve().then(() => document.querySelector("#f").value);
       },
       [KEY, PLAIN],
     );
@@ -177,5 +176,69 @@ describe("vault clip: page shield", { skip: CHROME ? false : "no browser" }, () 
     await page.evaluate(SHIELD);
     assert.ok(!(await seen()).includes(KEY.slice(4, 16)));
     assert.equal(await handedOver(), KEY);
+  });
+
+  const BASE64 = "qL8v" + "T2xPz9Rk4WmYc7Hd1NbJf6Gs3VtAe5Uo0IyXwZqKrMh" + "=";
+  it("hides and hands over a base64 key that ends in =", async () => {
+    for (const key of [BASE64, `${BASE64.slice(0, -2)}==`]) {
+      await fresh();
+      await put(`<code>${key}</code>`);
+      assert.ok(!(await seen()).includes(key.slice(0, 12)));
+      assert.equal(await handedOver(), key);
+    }
+  });
+
+  it("finds a prefixed key inside a longer string, and never offers part of an unprefixed one", async () => {
+    const r8 = "r8_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0hJ3lM6q";
+    for (const text of [`--token=${r8}`, `token:${r8}`, `replicate login --token=${r8}.`]) {
+      await fresh();
+      await page.evaluate((t) => (document.querySelector("#box").textContent = t), text);
+      assert.equal(await handedOver(), r8, text);
+    }
+    for (const text of [`12|${PLAIN}`, `aB3$${PLAIN}`, `${PLAIN}%2F9`]) {
+      await fresh();
+      await page.evaluate((t) => (document.querySelector("#box").textContent = t), text);
+      assert.ok(!(await seen()).includes(PLAIN), text);
+      assert.ok(await button().isHidden(), text);
+    }
+  });
+
+  it("lets a Copy button that uses a temporary field work", async () => {
+    await fresh();
+    await page.evaluate((k) => {
+      const b = Object.assign(document.createElement("button"), { textContent: "Copy" });
+      b.onclick = () => {
+        const t = document.createElement("textarea");
+        t.value = k;
+        document.body.append(t);
+        t.select();
+        document.execCommand("copy");
+        t.remove();
+      };
+      document.querySelector("#box").append(b);
+    }, PLAIN);
+    await page.getByRole("button", { name: "Copy", exact: true }).click();
+    assert.equal(await clipboard(), PLAIN);
+  });
+
+  it("hides a key in a locked password field, and leaves a choice's value alone", async () => {
+    await fresh();
+    await put(`<input type=password readonly value="${KEY}"><select name=p><option value="${PLAIN}" selected>${PLAIN}</option></select>`);
+    assert.ok(!(await seen()).replace(`value="${PLAIN}"`, "").includes(KEY.slice(4, 16)));
+    assert.equal(await page.evaluate(() => document.querySelector("select").value), PLAIN);
+    assert.equal(await handedOver(), KEY);
+  });
+
+  it("stays fast on a page with many IDs", async () => {
+    await fresh();
+    const ms = await page.evaluate(async () => {
+      const id = () => `proj_${Array.from({ length: 24 }, () => "aB3dE6gH9jK2mN5pQ8sT"[Math.floor(Math.random() * 20)]).join("")}1aB`;
+      const html = Array.from({ length: 2000 }, () => `<tr data-id="x"><td>${id()}</td></tr>`).join("");
+      const t = performance.now();
+      document.querySelector("#box").innerHTML = `<table>${html}</table>`;
+      await new Promise((r) => setTimeout(r, 0));
+      return performance.now() - t;
+    });
+    assert.ok(ms < 1500, `${ms} ms`);
   });
 });

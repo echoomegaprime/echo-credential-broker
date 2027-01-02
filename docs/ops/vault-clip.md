@@ -20,8 +20,9 @@ page, a helper takes it from the clipboard, and the owner approves on Telegram.
 6. At `stored`, close the key dialog, then prove the key with a harmless `entry_use`.
 
 Prefer the green button: a page's own button may copy from text that the shield has replaced with dots.
-The helper refuses dots, so nothing wrong is stored, and the key is not lost. If the page reloads, the
-shield is gone. Run it again before looking at the page.
+The helper refuses dots, so nothing wrong is stored. If the page reloads, the shield is gone. Run it
+again before looking at the page. A key without a known prefix that was already on the page is then
+hidden but not offered: if neither button gives it, the key has to be made again.
 If the owner copied the key himself, skip the shield and use `take_current: true`.
 
 ## What the agent gets back
@@ -39,8 +40,9 @@ If the owner copied the key himself, skip the shield and use `take_current: true
 | `denied`, `expired`, `nothing_copied`, `cancelled`, `failed` | Nothing was stored. |
 
 `key_on_clipboard: true` means the key is on the clipboard, so it need not be made again. It is wiped
-after 10 minutes, by the next start that does not take it, or when the helper's program ends, unless
-something newer was copied. After `denied` the key is dropped: revoke it at the service.
+after 10 minutes, by the next start that does not take it, or when the program is stopped, unless
+something newer was copied. If the program is killed by force in those 10 minutes (Task Manager, or
+ending the scheduled task), the key stays on the clipboard until something else is copied. After `denied` the key is dropped: revoke it at the service.
 
 ## What protects the key
 
@@ -62,7 +64,8 @@ The shield does not hide:
 
 - a key in another frame, in a shadow root closed before the shield ran, or split over several elements
 - a key that is a UUID, all letters, all digits, or has no known prefix and no mix of cases and digits
-- an unprefixed key in a field that can be edited, or any key in a hidden or password field (those show only in the page's source)
+- an unprefixed key in a field that can be edited, or any key in a hidden field or a password field that can be edited
+- an unprefixed key that is only in an attribute, such as `data-clipboard-text` (it shows only in the page's source)
 - the same key in a web address or in a script block
 
 Clipboard history or another clipboard program would keep its own copy.

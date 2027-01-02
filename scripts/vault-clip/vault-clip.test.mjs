@@ -241,7 +241,7 @@ describe("vault clip: the vault keeps to the approved name", () => {
   });
   it("refuses a target it could not show in full", async () => {
     const good = { node: "quench", planned: 1, apply: true, include_generic: false, session_hash: "a".repeat(64) };
-    for (const target of [null, [], "x.ai", { site: "x.ai" }, { site: "https://x.ai/", account: "a1" }, { site: "X.AI", account: "a1" }, { site: "x.ai", account: "A B" }, { site: "x.ai", account: `a${"b".repeat(60)}` }, { site: "x.ai", account: "sk-abc" }, { site: `${"a".repeat(60)}.${"b".repeat(30)}.com`, account: "a1" }]) {
+    for (const target of [null, [], "x.ai", { site: "x.ai" }, { site: "https://x.ai/", account: "a1" }, { site: "X.AI", account: "a1" }, { site: "x.ai", account: "A B" }, { site: "x.ai", account: `a${"b".repeat(60)}` }, { site: "x.ai", account: "sk-abc" }, { site: "x.ai", account: "team.sk-abcdefghijkl12" }, { site: `${"a".repeat(60)}.${"b".repeat(30)}.com`, account: "a1" }]) {
       const w = world();
       const res = await w.env.fetch("https://v.test/api/import/begin", { method: "POST", headers: {}, body: JSON.stringify({ ...good, target }) });
       assert.equal(res.status, 400);
@@ -271,7 +271,9 @@ describe("vault clip: input", () => {
       assert.equal(notAKey(t, site), null, site);
     }
     assert.equal(notAKey(`RESEND_API_KEY=re_${"a1B2".repeat(6)}`, "resend.com"), "not_a_key");
-    assert.equal(ask({ site: "example.com", account: "echo-production-key-2" }).account, "echo-production-key-2");
+    assert.equal(notAKey(`${"qL8vT2xPz9Rk4WmYc7Hd".repeat(2)}==`, "example.com"), null);
+    for (const account of ["echo-production-key-2", "desk-phone", "task_1"]) assert.equal(ask({ site: "example.com", account }).account, account);
+    assert.throws(() => ask({ account: "team.sk-abcdefghijkl12" }), ClipInputError);
     assert.equal(notAKey("123e4567-e89b-42d3-a456-426614174000", "example.com"), "looks_like_an_id");
   });
 });
@@ -363,6 +365,41 @@ describe("vault clip: the HTTP side", () => {
     noKey(w.bodies);
     await new Promise((r) => setTimeout(r, 90));
     assert.equal(clip.current, null);
+  });
+
+  it("cancel in the moment of the yes still stores nothing", async () => {
+    const w = world();
+    const clip = fakeClip([KEY]);
+    const inner = w.env.fetch;
+    let stop = false;
+    w.env.fetch = async (url, init) => {
+      const res = await inner(url, init);
+      if (url.endsWith("submit") && res.status === 200) stop = true;
+      return res;
+    };
+    assert.equal((await transfer(ask(), { ...w.env, clip, putBackMs: 1, aborted: () => stop })).state, "cancelled");
+    assert.deepEqual(await rows(w), []);
+  });
+
+  it("a key given back is still wiped after a start that did not take it", async () => {
+    const w = world();
+    await transfer(ask(), { ...w.env, clip: fakeClip([KEY]) });
+    const first = fakeClip([KEY2]);
+    const third = fakeClip([]);
+    third.next = () => new Promise(() => undefined);
+    const clips = [first, fakeClip([], "not a key"), third];
+    const desk = createDesk({ ...w.env, onState: undefined, openClipboard: async () => clips.shift() });
+    const run = async (raw) => {
+      await desk.start(raw);
+      while (!desk.status({}).final) await new Promise((r) => setTimeout(r, 5));
+      return desk.status({}).state;
+    };
+    assert.equal(await run({ site: "x.ai", account: "phone-agent" }), "name_taken");
+    assert.equal(await run({ site: "x.ai", account: "b2", take_current: true }), "nothing_copied");
+    assert.equal(first.current, KEY2);
+    await desk.start({ site: "x.ai", account: "b3" });
+    assert.equal(first.current, null);
+    clearTimeout(first.wipeTimer);
   });
 
   it("a helper that hangs is ended, and the next start works", async () => {

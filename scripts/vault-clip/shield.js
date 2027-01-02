@@ -42,26 +42,44 @@
     held = keys.size === 1 ? [...keys][0] : keys.size === 0 && others.size === 1 ? [...others][0] : null;
     button.hidden = held === null;
   };
-  const hide = (s) => {
+  let sweeping = false;
+  const hide = (s, offer) => {
     if (!hidden.has(s)) {
       hidden.add(s);
-      queueMicrotask(sweepAttributes);
+      if (!sweeping) {
+        sweeping = true;
+        queueMicrotask(() => {
+          sweeping = false;
+          sweepAttributes();
+        });
+      }
     }
-    hold(s);
+    if (offer) hold(s);
     return DOTS;
   };
-  /** One run of key characters: NAME=value and a closing full stop are not part of the key. */
-  const scrubToken = (token) => {
-    if (token.includes("://")) return token.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
-    const [, name = "", rest] = /^([A-Za-z_][\w.-]{0,60}=)?(.*)$/.exec(token);
-    const value = /\.\.$/.test(rest) ? rest : rest.replace(/[.:]$/, "");
-    if (isKnown(value) || (value.length >= 16 && isRandom(value))) return name + hide(value) + rest.slice(value.length);
-    return token.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
+  /** A closing full stop or colon belongs to the sentence, not to the key. */
+  const trimmed = (s) => (s.endsWith("..") ? s : s.replace(/[.:]$/, ""));
+  const scrubInside = (text) => text.replace(INSIDE, (m) => (mixed(m) ? hide(trimmed(m), true) + m.slice(trimmed(m).length) : m));
+  const EDGE = /[\s"'`()[\]{}<>,;]/;
+  /**
+   * One run of key characters. A key with a known prefix is found wherever it starts in the run. Anything
+   * else is handed over only when it clearly stands alone; part of a longer string is hidden, not offered.
+   */
+  const scrubToken = (token, at, text) => {
+    const known = scrubInside(token);
+    if (known !== token || token.includes("://")) return known;
+    const [, name = "", rest] = /^(-{0,2}[A-Za-z_][\w.-]{0,60}=(?=[^=]))?(.*)$/.exec(token);
+    const value = trimmed(rest);
+    if (value.length < 16 || !isRandom(value)) return token;
+    const before = text[at - 1];
+    const after = text[at + token.length];
+    const alone = (before === undefined || EDGE.test(before)) && (after === undefined || EDGE.test(after));
+    return name + hide(value, alone) + rest.slice(value.length);
   };
   const scrub = (text) => (text && text.length >= 16 ? text.replace(TOKEN, scrubToken) : text);
   const scrubKnown = (text) => {
     if (!text || text.length < 16) return text;
-    let out = text.replace(INSIDE, (m) => (mixed(m) ? hide(m) : m));
+    let out = scrubInside(text);
     for (const s of hidden) if (out.includes(s)) out = out.split(s).join(DOTS);
     return out;
   };
@@ -74,16 +92,18 @@
   };
   /** A field that shows a key. Fields the person fills in, hidden form fields and captcha answers are left alone. */
   const field = (el) => {
-    if (el.type === "hidden" || el.type === "password" || /captcha|turnstile/i.test(`${el.name} ${el.id}`)) return;
+    const fixed = el.readOnly || el.disabled;
+    if (el.type === "hidden" || (el.type === "password" && !fixed) || /captcha|turnstile/i.test(`${el.name} ${el.id}`)) return;
     const value = setter[el.nodeName].get.call(el);
     if (!value || value.length < 16) return;
-    const clean = el.readOnly || el.disabled ? scrub(value) : scrubKnown(value);
+    const clean = fixed ? scrub(value) : scrubKnown(value);
     if (clean === value) return;
     setter[el.nodeName].set.call(el, clean);
     if (el.getAttribute("value")) el.setAttribute("value", scrubKnown(el.getAttribute("value")));
   };
   const attribute = (el, name) => {
     if (FIELDS.has(el.nodeName) && name === "value") return field(el);
+    if (el.nodeName === "OPTION" && name === "value") return; // sent with the form
     if (!(name === "value" || name === "title" || name === "alt" || name === "placeholder" || name.startsWith("data-") || name.startsWith("aria-"))) return;
     const before = el.getAttribute(name);
     const clean = scrubKnown(before);
@@ -156,7 +176,9 @@
       ...own,
       set(value) {
         own.set.call(this, value);
-        field(this);
+        // After the running script, so a Copy button that selects a temporary field still copies the key,
+        // and before the browser paints.
+        queueMicrotask(() => field(this));
       },
     });
   }

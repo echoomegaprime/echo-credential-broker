@@ -8,7 +8,8 @@
 #   put <b64>  give it back, if nothing newer was copied -> ok | changed
 #   hold       the copy on the clipboard is ours to wipe -> ok | changed
 #   exit       stop and leave the clipboard as it is
-# When the other side goes away without "exit", a key that is ours is wiped.
+# When its input ends without "exit", a key that is ours is wiped. Windows ends this process together
+# with a program that is killed by force, so that case is not covered.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Namespace EchoVault -Name Clip -MemberDefinition @'
